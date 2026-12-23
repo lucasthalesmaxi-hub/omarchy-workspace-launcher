@@ -4,7 +4,7 @@
   "popup.title": "Workspace Launcher",
   "popup.subtitle": "Left-click bar icon to launch missing apps silently.",
   "popup.emptyTitle": "No apps configured yet",
-  "popup.emptyBody": "Copy examples/workspace-launcher.json to %1 and run bin/generate-hypr-rules to add silent workspace rules.",
+  "popup.emptyBody": "Copy examples/workspace-launcher.json to %1, then run bin/generate-hypr-rules --write to add silent workspace rules.",
   "popup.workspace": "WS %1",
   "popup.launch": "Launch setup"
 }

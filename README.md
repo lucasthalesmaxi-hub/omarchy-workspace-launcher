@@ -59,12 +59,15 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    }
    ```
 
-   - `command`: array of strings (`[executable, arg1, ...]`).
+   - `command`: array of strings (`[executable, arg1, ...]`); a bare string is rejected.
    - `class`: exact Hyprland window class (check with `hyprctl clients -j`). When set, it is the authoritative "is it open?" check.
-   - `process` *(optional)*: exact process name checked with `pgrep -x`. Used as the detection check when `class` is empty; an app with a class but only a background process (no window) is treated as closed so relaunching can bring its window back.
-   - `workspace`: target workspace number (`>= 1`) or string (`silent` is appended automatically in generated rules).
+   - `process` *(optional)*: exact process name (matches the kernel `comm` name or `/proc/<pid>/cmdline` argv[0] basename, restricted to your UID; works even for names longer than 15 characters). Used as the detection check when `class` is empty; an app with a class but only a background process (no window) is treated as closed so relaunching can bring its window back.
+   - `workspace`: positive workspace number (`>= 1`) or string (`silent` is appended automatically in generated rules). Non-positive numbers and empty values are ignored.
    - `launchGraceSeconds` *(optional, default `20`)*: after the plugin launches an app, repeated clicks within this many seconds skip it (`already_launching`) so slow-starting apps are not launched twice. Set `0` to disable.
    - `notify`: set to `false` to silence launch/error notifications. If the config file is missing or unparseable, error notifications still fall back to enabled.
+   - Config paths follow `XDG_CONFIG_HOME` when set, otherwise `~/.config`.
+
+   > **Note:** Hyprland evaluates `initialClass` when a window is first created. If an app (Electron, Steam, some Wine/Proton titles) changes its window class after mapping, the generated rule may not match; verify with `hyprctl clients -j`.
 
 3. Generate matching Hyprland silent workspace rules:
 
@@ -89,6 +92,8 @@ omarchy bar set ltm.workspace-launcher icon "󱓞"
 omarchy bar set ltm.workspace-launcher tooltip "Work Setup"
 omarchy bar set ltm.workspace-launcher configPath "~/.config/omarchy/work-setup.json"
 ```
+
+`configPath` accepts `~` and `~/...` (expanded before reading the file and before calling `bin/launch-setup`).
 
 ## Validation & Tests
 

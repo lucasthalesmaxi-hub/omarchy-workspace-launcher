@@ -13,8 +13,13 @@ BarWidget {
   readonly property int maxNameLength: 80
   readonly property color barForeground: root.bar ? root.bar.barForeground : Commons.Color.foreground
   readonly property string homeDir: Quickshell.env("HOME") || ""
-  readonly property string defaultConfigPath: root.homeDir + "/.config/omarchy/workspace-launcher.json"
-  readonly property string configuredPath: String(root.setting("configPath", "") || "").trim()
+  readonly property string configHome: {
+    var xdg = String(Quickshell.env("XDG_CONFIG_HOME") || "").trim()
+    if (xdg !== "" && xdg.charAt(0) === "/") return xdg.replace(/\/+$/, "")
+    return root.homeDir + "/.config"
+  }
+  readonly property string defaultConfigPath: root.configHome + "/omarchy/workspace-launcher.json"
+  readonly property string configuredPath: root.expandPath(root.setting("configPath", "") || "")
   readonly property string configPath: root.configuredPath !== "" ? root.configuredPath : root.defaultConfigPath
   readonly property string launcherScript: {
     var url = String(Qt.resolvedUrl("bin/launch-setup"))
@@ -40,6 +45,28 @@ BarWidget {
       names.push(root.neutralizeMarkup(root.parsedApps[i].name))
     }
     return strings.t("tooltip.withApps").arg(names.join(", "))
+  }
+
+  function expandPath(value) {
+    var path = String(value || "").trim()
+    if (path === "~") return root.homeDir
+    if (path.indexOf("~/") === 0) return root.homeDir + path.slice(1)
+    return path
+  }
+
+  function validCommand(cmd) {
+    if (!Array.isArray(cmd) || cmd.length < 1 || cmd.length > 32) return false
+    for (var i = 0; i < cmd.length; i++) {
+      if (typeof cmd[i] !== "string" || cmd[i].length === 0 || cmd[i].length > 512) return false
+    }
+    return true
+  }
+
+  function workspaceLabel(value) {
+    var raw = String(value || "").trim()
+    var match = raw.match(/^(\d+)(?:\s|$)/)
+    if (match) return Commons.I18n.formatNumber(Number(match[1]))
+    return raw
   }
 
   function sanitizeIcon(value) {
@@ -88,17 +115,19 @@ BarWidget {
       var icon = typeof data.icon === "string" ? root.sanitizeIcon(data.icon) : ""
       var list = Array.isArray(data.apps) ? data.apps : []
       var clean = []
-      var limit = Math.min(list.length, root.maxApps)
-      for (var i = 0; i < limit; i++) {
+      for (var i = 0; i < list.length && clean.length < root.maxApps; i++) {
         var entry = list[i]
         if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
-        var name = String(entry.name || "").trim().slice(0, root.maxNameLength)
-        if (!name) continue
+        var name = typeof entry.name === "string"
+          ? entry.name.trim().slice(0, root.maxNameLength) : ""
+        if (!name || !root.validCommand(entry.command)) continue
         var ws = entry.workspace
-        var rawWs = ""
-        if (typeof ws === "number" && isFinite(ws)) rawWs = String(ws)
-        else if (typeof ws === "string") rawWs = ws.trim()
-        var wsLabel = rawWs.slice(0, 16)
+        var wsLabel = ""
+        if (typeof ws === "number" && Math.floor(ws) === ws && ws >= 1) {
+          wsLabel = String(ws)
+        } else if (typeof ws === "string" && ws.trim() !== "") {
+          wsLabel = ws.trim().slice(0, 64)
+        }
         clean.push({ name: name, workspace: wsLabel })
       }
       root.configIcon = icon
@@ -243,11 +272,7 @@ BarWidget {
             visible: modelData.workspace !== ""
             textFormat: Text.PlainText
             text: {
-              var num = Number(modelData.workspace)
-              var formatted = !isNaN(num) && isFinite(num)
-                ? Commons.I18n.formatNumber(num)
-                : modelData.workspace
-              return strings.t("popup.workspace").arg(formatted)
+              return strings.t("popup.workspace").arg(root.workspaceLabel(modelData.workspace))
             }
             color: Commons.Color.accent
             font.family: Style.font.family
