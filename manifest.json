@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "ltm.workspace-launcher",
+  "name": "Workspace Launcher",
+  "version": "1.0.0",
+  "author": "Lucas Thales Maxi",
+  "license": "MIT",
+  "description": "Launch a configurable list of apps idempotently into silent Hyprland workspaces from the Omarchy bar",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Workspace Launcher",
+    "description": "Launch configured apps into silent workspaces on demand",
+    "category": "Utilities",
+    "allowMultiple": false,
+    "defaultSection": "left"
+  }
+}

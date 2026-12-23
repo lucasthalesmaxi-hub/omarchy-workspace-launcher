@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Idempotent launcher for Omarchy Workspace Launcher.
+
+Reads ~/.config/omarchy/workspace-launcher.json (or --config PATH) and starts
+only the configured applications that are not already open, detached into their
+own session via `uwsm-app --` so they survive shell exit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+MAX_APPS = 32
+MAX_NAME_LEN = 80
+MAX_ARG_LEN = 512
+MAX_ARGS = 32
+DEFAULT_CONFIG = Path.home() / ".config" / "omarchy" / "workspace-launcher.json"
+
+MESSAGES = {
+    "en": {
+        "title": "Workspace Launcher",
+        "no_config": "Config file not found: {path}",
+        "invalid_config": "Invalid config file: {err}",
+        "empty_config": "No valid apps configured in {path}",
+        "launching": "Launching: {apps}",
+        "already": "Already open: {apps}",
+        "missing": "Not found: {apps}",
+        "all_open": "Setup is already open ({apps}).",
+    },
+    "pt": {
+        "title": "Workspace Launcher",
+        "no_config": "Arquivo de configuração não encontrado: {path}",
+        "invalid_config": "Arquivo de configuração inválido: {err}",
+        "empty_config": "Nenhum aplicativo válido configurado em {path}",
+        "launching": "Iniciando: {apps}",
+        "already": "Já abertos: {apps}",
+        "missing": "Não encontrados: {apps}",
+        "all_open": "Setup já está aberto ({apps}).",
+    },
+}
+
+
+def detect_lang(override: str | None = None) -> str:
+    if override:
+        return "pt" if override.lower().startswith("pt") else "en"
+    lang_file = Path.home() / ".config" / "omarchy" / "language"
+    if lang_file.is_file():
+        try:
+            code = lang_file.read_text(encoding="utf-8").strip().lower()
+            if code.startswith("pt"):
+                return "pt"
+            if code:
+                return "en"
+        except OSError:
+            pass
+    env_lang = os.environ.get("LC_ALL") or os.environ.get("LANG") or ""
+    return "pt" if env_lang.lower().startswith("pt") else "en"
+
+
+def notify(title: str, body: str, enabled: bool = True, urgency: str = "low") -> None:
+    if not enabled:
+        return
+    if shutil.which("notify-send"):
+        subprocess.run(
+            ["notify-send", "-a", title, "-u", urgency, "-i", "applications-games", title, body],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+def load_config(path: Path) -> tuple[bool, list[dict]]:
+    if not path.is_file():
+        raise FileNotFoundError(str(path))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("top-level JSON value must be an object")
+
+    notify_enabled = bool(raw.get("notify", True))
+    apps_raw = raw.get("apps", [])
+    if not isinstance(apps_raw, list):
+        raise ValueError("'apps' must be a JSON array")
+
+    apps: list[dict] = []
+    for entry in apps_raw[:MAX_APPS]:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name", "")).strip()[:MAX_NAME_LEN]
+        cmd = entry.get("command")
+        if isinstance(cmd, str) and cmd.strip():
+            cmd = [cmd.strip()]
+        if not name or not isinstance(cmd, list) or not (1 <= len(cmd) <= MAX_ARGS):
+            continue
+        if not all(isinstance(arg, str) and arg and len(arg) <= MAX_ARG_LEN for arg in cmd):
+            continue
+
+        win_class = str(entry.get("class", "")).strip()[:MAX_NAME_LEN]
+        proc_name = str(entry.get("process", "")).strip()[:MAX_NAME_LEN]
+        workspace = entry.get("workspace")
+        ws_valid = (isinstance(workspace, int) and not isinstance(workspace, bool) and workspace >= 1) or (
+            isinstance(workspace, str) and bool(workspace.strip())
+        )
+        apps.append(
+            {
+                "name": name,
+                "command": cmd,
+                "class": win_class,
+                "process": proc_name,
+                "workspace": str(workspace).strip() if ws_valid else "",
+            }
+        )
+    return notify_enabled, apps
+
+
+def get_open_classes() -> set[str]:
+    if not shutil.which("hyprctl"):
+        return set()
+    try:
+        res = subprocess.run(
+            ["hyprctl", "clients", "-j"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return set()
+        clients = json.loads(res.stdout)
+        return {str(c.get("class", "")) for c in clients if isinstance(c, dict) and c.get("class")}
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return set()
+
+
+def is_process_running(proc_name: str) -> bool:
+    if not proc_name or not shutil.which("pgrep"):
+        return False
+    res = subprocess.run(
+        ["pgrep", "-x", proc_name],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return res.returncode == 0
+
+
+def executable_exists(binary: str) -> bool:
+    if "/" in binary:
+        return os.path.isfile(binary) and os.access(binary, os.X_OK)
+    return shutil.which(binary) is not None
+
+
+def sanitize_text(text: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]", " ", text).strip()
+
+
+def launch_detached(cmd: list[str]) -> None:
+    full_cmd = ["uwsm-app", "--", *cmd] if shutil.which("uwsm-app") else cmd
+    subprocess.Popen(
+        full_cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Launch configured apps idempotently into silent workspaces.")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to workspace-launcher.json")
+    parser.add_argument("--dry-run", action="store_true", help="Print actions as JSON without launching or notifying")
+    parser.add_argument("--lang", choices=["en", "pt", "pt-BR"], default=None, help="Override notification language")
+    args = parser.parse_args()
+
+    msg = MESSAGES[detect_lang(args.lang)]
+
+    lock_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+    lock_path = lock_dir / "omarchy-workspace-launcher.lock"
+    lock_fh = None
+    if not args.dry_run:
+        lock_fh = lock_path.open("w", encoding="utf-8")
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+
+    try:
+        try:
+            notify_enabled, apps = load_config(args.config.expanduser())
+        except FileNotFoundError:
+            if args.dry_run:
+                print(json.dumps({"error": "no_config", "path": str(args.config)}))
+                return 1
+            notify(msg["title"], msg["no_config"].format(path=sanitize_text(str(args.config))), True, "normal")
+            return 1
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            if args.dry_run:
+                print(json.dumps({"error": "invalid_config", "detail": str(exc)}))
+                return 1
+            notify(msg["title"], msg["invalid_config"].format(err=sanitize_text(str(exc))), True, "normal")
+            return 1
+
+        if not apps:
+            if args.dry_run:
+                print(json.dumps({"error": "empty_config", "path": str(args.config)}))
+                return 1
+            notify(msg["title"], msg["empty_config"].format(path=sanitize_text(str(args.config))), notify_enabled)
+            return 1
+
+        open_classes = get_open_classes()
+        launched: list[str] = []
+        already: list[str] = []
+        missing: list[str] = []
+        plan: list[dict] = []
+
+        for app in apps:
+            label = sanitize_text(app["name"])
+            is_open = (bool(app["class"]) and app["class"] in open_classes) or is_process_running(app["process"])
+            if is_open:
+                already.append(label)
+                plan.append({"name": label, "action": "skip", "reason": "already_open"})
+                continue
+
+            if not executable_exists(app["command"][0]):
+                missing.append(label)
+                plan.append({"name": label, "action": "skip", "reason": "executable_not_found"})
+                continue
+
+            plan.append({"name": label, "action": "launch", "command": app["command"], "workspace": app["workspace"]})
+            if not args.dry_run:
+                launch_detached(app["command"])
+            launched.append(label)
+
+        if args.dry_run:
+            print(json.dumps({"plan": plan, "launched": launched, "already": already, "missing": missing}, indent=2))
+            return 0
+
+        if launched:
+            lines = [msg["launching"].format(apps=", ".join(launched))]
+            if already:
+                lines.append(msg["already"].format(apps=", ".join(already)))
+            if missing:
+                lines.append(msg["missing"].format(apps=", ".join(missing)))
+            notify(msg["title"], "\n".join(lines), notify_enabled)
+        elif missing:
+            notify(msg["title"], msg["missing"].format(apps=", ".join(missing)), notify_enabled)
+        else:
+            notify(msg["title"], msg["all_open"].format(apps=", ".join(already)), notify_enabled)
+        return 0
+    finally:
+        if lock_fh is not None:
+            lock_fh.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

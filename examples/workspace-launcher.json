@@ -1,0 +1,26 @@
+{
+  "icon": "󰊗",
+  "notify": true,
+  "apps": [
+    {
+      "name": "Google Chrome",
+      "command": ["/usr/bin/google-chrome-stable"],
+      "class": "google-chrome",
+      "workspace": 1
+    },
+    {
+      "name": "qBittorrent",
+      "command": ["/usr/bin/qbittorrent"],
+      "class": "org.qbittorrent.qBittorrent",
+      "process": "qbittorrent",
+      "workspace": 2
+    },
+    {
+      "name": "Steam",
+      "command": ["/usr/bin/steam"],
+      "class": "steam",
+      "process": "steam",
+      "workspace": 3
+    }
+  ]
+}
