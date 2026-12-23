@@ -1,5 +1,4 @@
 {
-  "tooltip.default": "Abrir setup de workspaces",
   "tooltip.withApps": "Abrir setup: %1",
   "tooltip.unconfigured": "Workspace Launcher — clique direito para ver como configurar",
   "popup.title": "Workspace Launcher",
@@ -7,6 +6,5 @@
   "popup.emptyTitle": "Nenhum aplicativo configurado",
   "popup.emptyBody": "Copie examples/workspace-launcher.json para %1 e rode bin/generate-hypr-rules para gerar as regras silenciosas.",
   "popup.workspace": "WS %1",
-  "popup.launch": "Abrir setup",
-  "popup.hint": "Regras Hyprland: %1"
+  "popup.launch": "Abrir setup"
 }

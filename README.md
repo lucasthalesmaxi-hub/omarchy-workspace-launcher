@@ -7,7 +7,8 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 ## Features
 
 - **No hardcoded apps:** configure everything in `~/.config/omarchy/workspace-launcher.json`.
-- **Idempotent & detached:** skips apps that are already open (checked via `hyprctl clients -j` and optional `process` name) and starts missing ones via `uwsm-app --` with `start_new_session=True` so they survive shell exit.
+- **Idempotent & detached:** skips apps whose window is already open, skips apps launched by the plugin during a short startup grace period, and starts missing ones via `uwsm-app --` with a detached session so they survive shell exit.
+- **Tray-aware:** when an app has a `class`, that window class is authoritative; a running process without a visible window (e.g. Steam minimized to tray) is asked to reopen its window instead of being skipped.
 - **No shell injection:** `command` entries are argv arrays executed directly without a shell; tooltip markup is neutralized and all popup text uses `Text.PlainText`.
 - **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config.
 - **Bar-native UX:** left-click launches missing apps; right-click opens a `PopupCard` overview with workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
@@ -34,6 +35,7 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    {
      "icon": "󰊗",
      "notify": true,
+     "launchGraceSeconds": 20,
      "apps": [
        {
          "name": "Google Chrome",
@@ -45,14 +47,12 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
          "name": "qBittorrent",
          "command": ["/usr/bin/qbittorrent"],
          "class": "org.qbittorrent.qBittorrent",
-         "process": "qbittorrent",
          "workspace": 2
        },
        {
          "name": "Steam",
          "command": ["/usr/bin/steam"],
          "class": "steam",
-         "process": "steam",
          "workspace": 3
        }
      ]
@@ -60,9 +60,11 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    ```
 
    - `command`: array of strings (`[executable, arg1, ...]`).
-   - `class`: exact Hyprland window class (check with `hyprctl clients -j`).
-   - `process` *(optional)*: exact process name checked with `pgrep -x` (useful for tray/slow-starting apps like qBittorrent or Steam). Omit it for Chrome if you use Chrome web apps/PWAs.
-   - `workspace`: target workspace number or string (`silent` is appended automatically in generated rules).
+   - `class`: exact Hyprland window class (check with `hyprctl clients -j`). When set, it is the authoritative "is it open?" check.
+   - `process` *(optional)*: exact process name checked with `pgrep -x`. Used as the detection check when `class` is empty; an app with a class but only a background process (no window) is treated as closed so relaunching can bring its window back.
+   - `workspace`: target workspace number (`>= 1`) or string (`silent` is appended automatically in generated rules).
+   - `launchGraceSeconds` *(optional, default `20`)*: after the plugin launches an app, repeated clicks within this many seconds skip it (`already_launching`) so slow-starting apps are not launched twice. Set `0` to disable.
+   - `notify`: set to `false` to silence launch/error notifications. If the config file is missing or unparseable, error notifications still fall back to enabled.
 
 3. Generate matching Hyprland silent workspace rules:
 
@@ -70,13 +72,13 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    ~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules --write
    ```
 
-   Then add this line to the end of `~/.config/hypr/hyprland.lua`:
+   This writes `~/.config/hypr/workspace-launcher.lua` (backing up an existing file). Then add this line to the end of `~/.config/hypr/hyprland.lua`:
 
    ```lua
    require("hypr.workspace-launcher")
    ```
 
-   Validate with `hyprctl configerrors`.
+   Use `--write PATH` to write to a different file if your `hyprland.lua` loads rules from elsewhere (e.g. `~/.config/hypr/windows.lua`). Validate with `hyprctl configerrors` after reloading Hyprland.
 
 ### Optional `shell.json` overrides
 

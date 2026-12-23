@@ -11,17 +11,26 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
+import stat
 import subprocess
-import sys
+import tempfile
+import time
 from pathlib import Path
 
 MAX_APPS = 32
 MAX_NAME_LEN = 80
 MAX_ARG_LEN = 512
 MAX_ARGS = 32
+MAX_WORKSPACE_LEN = 64
+MAX_CONFIG_BYTES = 1_048_576
+MAX_STATE_BYTES = 65_536
+MAX_STATE_ENTRIES = 128
+DEFAULT_LAUNCH_GRACE_SECONDS = 20.0
+MAX_LAUNCH_GRACE_SECONDS = 300.0
 DEFAULT_CONFIG = Path.home() / ".config" / "omarchy" / "workspace-launcher.json"
 
 MESSAGES = {
@@ -31,6 +40,7 @@ MESSAGES = {
         "invalid_config": "Invalid config file: {err}",
         "empty_config": "No valid apps configured in {path}",
         "launching": "Launching: {apps}",
+        "starting": "Already launching: {apps}",
         "already": "Already open: {apps}",
         "missing": "Not found: {apps}",
         "all_open": "Setup is already open ({apps}).",
@@ -41,6 +51,7 @@ MESSAGES = {
         "invalid_config": "Arquivo de configuração inválido: {err}",
         "empty_config": "Nenhum aplicativo válido configurado em {path}",
         "launching": "Iniciando: {apps}",
+        "starting": "Já iniciando: {apps}",
         "already": "Já abertos: {apps}",
         "missing": "Não encontrados: {apps}",
         "all_open": "Setup já está aberto ({apps}).",
@@ -70,7 +81,7 @@ def notify(title: str, body: str, enabled: bool = True, urgency: str = "low") ->
         return
     if shutil.which("notify-send"):
         subprocess.run(
-            ["notify-send", "-a", title, "-u", urgency, "-i", "applications-games", title, body],
+            ["notify-send", "-a", title, "-u", urgency, "-i", "applications-games", "--", title, body],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -78,14 +89,59 @@ def notify(title: str, body: str, enabled: bool = True, urgency: str = "low") ->
         )
 
 
-def load_config(path: Path) -> tuple[bool, list[dict]]:
+def best_effort_notify_enabled(path: Path) -> bool:
+    """Honor `notify: false` even when the rest of the config is invalid."""
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_CONFIG_BYTES:
+            return True
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    try:
+        raw = json.loads(text)
+    except (ValueError, json.JSONDecodeError):
+        match = re.search(r'"notify"\s*:\s*(true|false)', text)
+        return match is None or match.group(1) == "true"
+    if isinstance(raw, dict):
+        return bool(raw.get("notify", True))
+    return True
+
+
+def normalize_workspace(value: object) -> str:
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, int):
+        return str(value) if value >= 1 else ""
+    if isinstance(value, str):
+        workspace = value.strip()
+        if not workspace or len(workspace) > MAX_WORKSPACE_LEN:
+            return ""
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in workspace):
+            return ""
+        return workspace
+    return ""
+
+
+def parse_launch_grace(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return DEFAULT_LAUNCH_GRACE_SECONDS
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        return DEFAULT_LAUNCH_GRACE_SECONDS
+    return min(number, MAX_LAUNCH_GRACE_SECONDS)
+
+
+def load_config(path: Path) -> tuple[bool, float, list[dict]]:
     if not path.is_file():
         raise FileNotFoundError(str(path))
+    if path.stat().st_size > MAX_CONFIG_BYTES:
+        raise ValueError("config file is too large")
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("top-level JSON value must be an object")
 
     notify_enabled = bool(raw.get("notify", True))
+    launch_grace = parse_launch_grace(raw.get("launchGraceSeconds", DEFAULT_LAUNCH_GRACE_SECONDS))
     apps_raw = raw.get("apps", [])
     if not isinstance(apps_raw, list):
         raise ValueError("'apps' must be a JSON array")
@@ -100,25 +156,25 @@ def load_config(path: Path) -> tuple[bool, list[dict]]:
             cmd = [cmd.strip()]
         if not name or not isinstance(cmd, list) or not (1 <= len(cmd) <= MAX_ARGS):
             continue
-        if not all(isinstance(arg, str) and arg and len(arg) <= MAX_ARG_LEN for arg in cmd):
+        if not all(
+            isinstance(arg, str) and arg and len(arg) <= MAX_ARG_LEN and "\x00" not in arg
+            for arg in cmd
+        ):
             continue
 
         win_class = str(entry.get("class", "")).strip()[:MAX_NAME_LEN]
         proc_name = str(entry.get("process", "")).strip()[:MAX_NAME_LEN]
-        workspace = entry.get("workspace")
-        ws_valid = (isinstance(workspace, int) and not isinstance(workspace, bool) and workspace >= 1) or (
-            isinstance(workspace, str) and bool(workspace.strip())
-        )
+        workspace = normalize_workspace(entry.get("workspace"))
         apps.append(
             {
                 "name": name,
                 "command": cmd,
                 "class": win_class,
                 "process": proc_name,
-                "workspace": str(workspace).strip() if ws_valid else "",
+                "workspace": workspace,
             }
         )
-    return notify_enabled, apps
+    return notify_enabled, launch_grace, apps
 
 
 def get_open_classes() -> set[str]:
@@ -144,7 +200,7 @@ def is_process_running(proc_name: str) -> bool:
     if not proc_name or not shutil.which("pgrep"):
         return False
     res = subprocess.run(
-        ["pgrep", "-x", proc_name],
+        ["pgrep", "-x", "--", proc_name],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -163,6 +219,98 @@ def sanitize_text(text: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", " ", text).strip()
 
 
+def open_lock_file():
+    """Open a private lock file in XDG_RUNTIME_DIR, with a safe /tmp fallback."""
+    candidates: list[tuple[Path, bool]] = []
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if runtime:
+        candidates.append((Path(runtime), False))
+    candidates.append((Path(tempfile.gettempdir()) / f"omarchy-workspace-launcher-{os.getuid()}", True))
+
+    for base, private in candidates:
+        try:
+            if private:
+                base.mkdir(mode=0o700, parents=True, exist_ok=True)
+                info = base.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                    continue
+                if info.st_mode & 0o077:
+                    os.chmod(base, 0o700)
+            fd = os.open(base / "launch.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                os.close(fd)
+                continue
+            return os.fdopen(fd, "r+")
+        except OSError:
+            continue
+    return None
+
+
+def state_file() -> Path:
+    base = os.environ.get("XDG_STATE_HOME", "").strip()
+    root = Path(base).expanduser() if base else Path.home() / ".local" / "state"
+    return root / "omarchy-workspace-launcher" / "launches.json"
+
+
+def app_key(app: dict) -> str:
+    return "\x1f".join([app["class"], app["process"], *app["command"]])
+
+
+def load_launches(path: Path, now: float, grace: float) -> dict[str, float]:
+    if grace <= 0:
+        return {}
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_STATE_BYTES:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    launches: dict[str, float] = {}
+    for key, timestamp in list(data.items())[:MAX_STATE_ENTRIES]:
+        if not isinstance(key, str) or not key or len(key) > 2048:
+            continue
+        if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+            continue
+        stamp = float(timestamp)
+        if not math.isfinite(stamp) or stamp > now + 60 or now - stamp >= grace:
+            continue
+        launches[key] = stamp
+    return launches
+
+
+def save_launches(path: Path, launches: dict[str, float]) -> None:
+    tmp_path: Path | None = None
+    fd = -1
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix="launches.", suffix=".tmp", dir=str(path.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                fd = -1
+                json.dump(launches, handle, indent=2, sort_keys=True)
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
 def launch_detached(cmd: list[str]) -> None:
     full_cmd = ["uwsm-app", "--", *cmd] if shutil.which("uwsm-app") else cmd
     subprocess.Popen(
@@ -178,28 +326,29 @@ def launch_detached(cmd: list[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Launch configured apps idempotently into silent workspaces.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to workspace-launcher.json")
-    parser.add_argument("--dry-run", action="store_true", help="Print actions as JSON without launching or notifying")
+    parser.add_argument("--dry-run", action="store_true", help="Print actions as JSON without launching, notifying or saving state")
     parser.add_argument("--lang", choices=["en", "pt", "pt-BR"], default=None, help="Override notification language")
     args = parser.parse_args()
 
     msg = MESSAGES[detect_lang(args.lang)]
+    config_path = args.config.expanduser()
 
-    lock_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
-    lock_path = lock_dir / "omarchy-workspace-launcher.lock"
     lock_fh = None
     if not args.dry_run:
-        lock_fh = lock_path.open("w", encoding="utf-8")
-        try:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return 0
+        lock_fh = open_lock_file()
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                lock_fh.close()
+                return 0
 
     try:
         try:
-            notify_enabled, apps = load_config(args.config.expanduser())
+            notify_enabled, launch_grace, apps = load_config(config_path)
         except FileNotFoundError:
             if args.dry_run:
-                print(json.dumps({"error": "no_config", "path": str(args.config)}))
+                print(json.dumps({"error": "no_config", "path": str(config_path)}))
                 return 1
             notify(msg["title"], msg["no_config"].format(path=sanitize_text(str(args.config))), True, "normal")
             return 1
@@ -207,28 +356,55 @@ def main() -> int:
             if args.dry_run:
                 print(json.dumps({"error": "invalid_config", "detail": str(exc)}))
                 return 1
-            notify(msg["title"], msg["invalid_config"].format(err=sanitize_text(str(exc))), True, "normal")
+            notify(
+                msg["title"],
+                msg["invalid_config"].format(err=sanitize_text(str(exc))),
+                best_effort_notify_enabled(config_path),
+                "normal",
+            )
             return 1
 
         if not apps:
             if args.dry_run:
-                print(json.dumps({"error": "empty_config", "path": str(args.config)}))
+                print(json.dumps({"error": "empty_config", "path": str(config_path)}))
                 return 1
-            notify(msg["title"], msg["empty_config"].format(path=sanitize_text(str(args.config))), notify_enabled)
+            notify(
+                msg["title"],
+                msg["empty_config"].format(path=sanitize_text(str(args.config))),
+                notify_enabled,
+            )
             return 1
 
         open_classes = get_open_classes()
         launched: list[str] = []
+        starting: list[str] = []
         already: list[str] = []
         missing: list[str] = []
         plan: list[dict] = []
 
+        now = time.time()
+        state_path = state_file()
+        launches = load_launches(state_path, now, launch_grace)
+        state_dirty = False
+
         for app in apps:
             label = sanitize_text(app["name"])
-            is_open = (bool(app["class"]) and app["class"] in open_classes) or is_process_running(app["process"])
-            if is_open:
+            class_open = bool(app["class"]) and app["class"] in open_classes
+            process_running = bool(app["process"]) and is_process_running(app["process"])
+
+            # When a class is configured, the window class is authoritative:
+            # a running process with no matching window (e.g. minimized to tray)
+            # still lets the launcher ask the app to reopen its window.
+            if class_open or (not app["class"] and process_running):
                 already.append(label)
                 plan.append({"name": label, "action": "skip", "reason": "already_open"})
+                continue
+
+            key = app_key(app)
+            last_launch = launches.get(key)
+            if launch_grace > 0 and last_launch is not None and 0 <= now - last_launch < launch_grace:
+                starting.append(label)
+                plan.append({"name": label, "action": "skip", "reason": "already_launching"})
                 continue
 
             if not executable_exists(app["command"][0]):
@@ -239,21 +415,29 @@ def main() -> int:
             plan.append({"name": label, "action": "launch", "command": app["command"], "workspace": app["workspace"]})
             if not args.dry_run:
                 launch_detached(app["command"])
+                if launch_grace > 0:
+                    launches[key] = now
+                    state_dirty = True
             launched.append(label)
 
         if args.dry_run:
             print(json.dumps({"plan": plan, "launched": launched, "already": already, "missing": missing}, indent=2))
             return 0
 
+        if state_dirty:
+            save_launches(state_path, launches)
+
+        parts = []
         if launched:
-            lines = [msg["launching"].format(apps=", ".join(launched))]
-            if already:
-                lines.append(msg["already"].format(apps=", ".join(already)))
-            if missing:
-                lines.append(msg["missing"].format(apps=", ".join(missing)))
-            notify(msg["title"], "\n".join(lines), notify_enabled)
-        elif missing:
-            notify(msg["title"], msg["missing"].format(apps=", ".join(missing)), notify_enabled)
+            parts.append(msg["launching"].format(apps=", ".join(launched)))
+        if starting:
+            parts.append(msg["starting"].format(apps=", ".join(starting)))
+        if missing:
+            parts.append(msg["missing"].format(apps=", ".join(missing)))
+        if already and parts:
+            parts.append(msg["already"].format(apps=", ".join(already)))
+        if parts:
+            notify(msg["title"], "\n".join(parts), notify_enabled)
         else:
             notify(msg["title"], msg["all_open"].format(apps=", ".join(already)), notify_enabled)
         return 0

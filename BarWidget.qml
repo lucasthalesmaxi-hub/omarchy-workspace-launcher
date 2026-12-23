@@ -26,7 +26,7 @@ BarWidget {
   property bool popupOpen: false
 
   readonly property string iconGlyph: {
-    var overrideIcon = String(root.setting("icon", "") || "").trim()
+    var overrideIcon = root.sanitizeIcon(root.setting("icon", "") || "")
     if (overrideIcon !== "") return overrideIcon
     return root.configIcon !== "" ? root.configIcon : "󰊗"
   }
@@ -42,6 +42,28 @@ BarWidget {
     return strings.t("tooltip.withApps").arg(names.join(", "))
   }
 
+  function sanitizeIcon(value) {
+    var clean = String(value || "").replace(/[<>&\u0000-\u001f\u007f]/g, "").trim()
+    var out = ""
+    var count = 0
+    for (var i = 0; i < clean.length && count < 4; i++) {
+      var code = clean.charCodeAt(i)
+      if (code >= 0xD800 && code <= 0xDBFF && i + 1 < clean.length) {
+        var next = clean.charCodeAt(i + 1)
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          out += clean.charAt(i) + clean.charAt(i + 1)
+          i++
+          count++
+          continue
+        }
+      }
+      if (code >= 0xDC00 && code <= 0xDFFF) continue
+      out += clean.charAt(i)
+      count++
+    }
+    return out
+  }
+
   function neutralizeMarkup(value) {
     return String(value || "")
       .replace(/&/g, "&amp;")
@@ -53,23 +75,30 @@ BarWidget {
 
   function parseConfig(raw) {
     try {
-      var data = JSON.parse(String(raw || "{}"))
-      if (!data || typeof data !== "object") {
+      var text = String(raw || "")
+      if (text.length > 65536) {
         root.clearConfig()
         return
       }
-      var icon = typeof data.icon === "string" ? data.icon.trim().slice(0, 8) : ""
+      var data = JSON.parse(text || "{}")
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        root.clearConfig()
+        return
+      }
+      var icon = typeof data.icon === "string" ? root.sanitizeIcon(data.icon) : ""
       var list = Array.isArray(data.apps) ? data.apps : []
       var clean = []
       var limit = Math.min(list.length, root.maxApps)
       for (var i = 0; i < limit; i++) {
         var entry = list[i]
-        if (!entry || typeof entry !== "object") continue
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
         var name = String(entry.name || "").trim().slice(0, root.maxNameLength)
         if (!name) continue
         var ws = entry.workspace
-        var wsLabel = (ws !== undefined && ws !== null && String(ws).trim() !== "")
-          ? String(ws).trim().slice(0, 16) : ""
+        var rawWs = ""
+        if (typeof ws === "number" && isFinite(ws)) rawWs = String(ws)
+        else if (typeof ws === "string") rawWs = ws.trim()
+        var wsLabel = rawWs.slice(0, 16)
         clean.push({ name: name, workspace: wsLabel })
       }
       root.configIcon = icon

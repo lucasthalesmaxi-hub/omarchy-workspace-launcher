@@ -1,6 +1,7 @@
 {
   "icon": "󰊗",
   "notify": true,
+  "launchGraceSeconds": 20,
   "apps": [
     {
       "name": "Google Chrome",
@@ -12,14 +13,12 @@
       "name": "qBittorrent",
       "command": ["/usr/bin/qbittorrent"],
       "class": "org.qbittorrent.qBittorrent",
-      "process": "qbittorrent",
       "workspace": 2
     },
     {
       "name": "Steam",
       "command": ["/usr/bin/steam"],
       "class": "steam",
-      "process": "steam",
       "workspace": 3
     }
   ]

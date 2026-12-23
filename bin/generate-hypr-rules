@@ -13,18 +13,50 @@ from pathlib import Path
 DEFAULT_CONFIG = Path.home() / ".config" / "omarchy" / "workspace-launcher.json"
 DEFAULT_OUTPUT = Path.home() / ".config" / "hypr" / "workspace-launcher.lua"
 MAX_APPS = 32
+MAX_NAME_LEN = 80
+MAX_WORKSPACE_LEN = 64
+MAX_CONFIG_BYTES = 1_048_576
+REGEX_META = set(r"\.^$*+?()[]{}|")
 
 
 def lua_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", " ")
+    value = re.sub(r"[\x00-\x1f\x7f]", " ", value)
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def regex_escape(value: str) -> str:
+    return "".join("\\" + ch if ch in REGEX_META else ch for ch in value)
 
 
 def regex_anchor(class_name: str) -> str:
-    return "^" + re.escape(class_name) + "$"
+    return "^" + regex_escape(class_name) + "$"
+
+
+def comment_text(value: str) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()[:MAX_NAME_LEN]
+
+
+def workspace_target(value: object) -> str:
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, int):
+        return str(value) if value >= 1 else ""
+    if isinstance(value, str):
+        workspace = value.strip()
+        if not workspace or len(workspace) > MAX_WORKSPACE_LEN:
+            return ""
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in workspace):
+            return ""
+        return workspace
+    return ""
 
 
 def generate_lua(config_path: Path) -> str:
+    if config_path.stat().st_size > MAX_CONFIG_BYTES:
+        raise ValueError("config file is too large")
     data = json.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
     apps = data.get("apps", [])
     if not isinstance(apps, list):
         raise ValueError("'apps' must be a JSON array")
@@ -40,26 +72,24 @@ def generate_lua(config_path: Path) -> str:
     for entry in apps[:MAX_APPS]:
         if not isinstance(entry, dict):
             continue
-        name = str(entry.get("name", "")).strip()
+        name = comment_text(str(entry.get("name", "")))
         win_class = str(entry.get("class", "")).strip()
-        workspace = entry.get("workspace")
-        if not win_class or workspace is None or isinstance(workspace, bool):
+        if not win_class or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in win_class):
             continue
-        ws_str = str(workspace).strip()
-        if not ws_str:
+        target = workspace_target(entry.get("workspace"))
+        if not target:
             continue
-        if "silent" not in ws_str.split():
-            ws_str = f"{ws_str} silent"
+        ws_str = target if "silent" in target.split() else f"{target} silent"
 
         if name:
-            lines.append(f"-- Workspace {ws_str.split()[0]}: {name.replace(chr(10), ' ')}")
+            lines.append(f"-- Workspace {ws_str.split()[0]}: {name}")
         pattern = lua_escape(regex_anchor(win_class))
         lines.append(f'o.window({{ class = "{pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})')
         lines.append("")
         count += 1
 
     if count == 0:
-        raise ValueError("no apps with both 'class' and 'workspace' found")
+        raise ValueError("no apps with both 'class' and a valid 'workspace' found")
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -85,7 +115,12 @@ def main() -> int:
     out_path = Path(args.write).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if out_path.exists():
-        backup = out_path.with_name(f"{out_path.name}.bak.{int(time.time())}")
+        stamp = int(time.time())
+        backup = out_path.with_name(f"{out_path.name}.bak.{stamp}")
+        suffix = 1
+        while backup.exists():
+            backup = out_path.with_name(f"{out_path.name}.bak.{stamp}.{suffix}")
+            suffix += 1
         shutil.copy2(out_path, backup)
         print(f"Backup created: {backup}")
     out_path.write_text(lua_text, encoding="utf-8")
