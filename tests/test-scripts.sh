@@ -351,6 +351,12 @@ grep -Fq 'root.expandPath(root.setting("configPath"' "$ROOT/BarWidget.qml"
 grep -Fq 'XDG_CONFIG_HOME' "$ROOT/BarWidget.qml"
 grep -Fq 'function validCommand(cmd)' "$ROOT/BarWidget.qml"
 grep -Fq 'function workspaceLabel(value)' "$ROOT/BarWidget.qml"
+grep -Fq 'Qt.resolvedUrl("examples/workspace-launcher.json")' "$ROOT/BarWidget.qml"
+grep -Fq 'mkdir -p' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.createConfig' "$ROOT/BarWidget.qml"
+grep -Fq 'StdioCollector' "$ROOT/BarWidget.qml"
+grep -Fq '"--status"' "$ROOT/BarWidget.qml"
+grep -Fq '"--app"' "$ROOT/BarWidget.qml"
 TEXT_COUNT="$(grep -c 'Text {' "$ROOT/BarWidget.qml")"
 PLAIN_COUNT="$(grep -c 'textFormat: Text.PlainText' "$ROOT/BarWidget.qml")"
 test "$TEXT_COUNT" -eq "$PLAIN_COUNT"
@@ -368,5 +374,112 @@ for key in $(grep -o 'strings\.t("[^"]*"' "$ROOT/BarWidget.qml" | sed 's/^string
   jq -e --arg key "$key" 'has($key)' "$ROOT/i18n/en.json" >/dev/null
   jq -e --arg key "$key" 'has($key)' "$ROOT/i18n/pt-BR.json" >/dev/null
 done
+
+echo "14) Test launch-setup --status and --app filtering"
+cat >"$TMP/status.json" <<'EOF'
+{
+  "notify": false,
+  "launchGraceSeconds": 60,
+  "apps": [
+    { "name": "Open App", "command": ["/bin/true"], "class": "open.App", "workspace": 1 },
+    { "name": "Closed App", "command": ["/bin/true"], "class": "closed.App", "workspace": 2 },
+    { "name": "Missing App", "command": ["/nonexistent/binary-for-test"], "class": "missing.App", "workspace": 3 },
+    { "name": "Tray App", "command": ["/bin/true"], "class": "tray.App", "process": "bash", "workspace": 4 }
+  ]
+}
+EOF
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+: >"$MOCK_NOTIFY_LOG"
+STATUS_OUT="$(MOCK_CLIENTS='[{"class":"open.App"}]' "$LAUNCH" --config "$TMP/status.json" --status --lang en)"
+jq -e 'type == "array" and length == 4' <<<"$STATUS_OUT" >/dev/null
+jq -e '.[] | select(.name == "Open App") | .status == "open" and .workspace == "1"' <<<"$STATUS_OUT" >/dev/null
+jq -e '.[] | select(.name == "Closed App") | .status == "closed" and .workspace == "2"' <<<"$STATUS_OUT" >/dev/null
+jq -e '.[] | select(.name == "Missing App") | .status == "missing" and .workspace == "3"' <<<"$STATUS_OUT" >/dev/null
+jq -e '.[] | select(.name == "Tray App") | .status == "closed" and .workspace == "4"' <<<"$STATUS_OUT" >/dev/null
+test ! -e "$XDG_STATE_HOME/omarchy-workspace-launcher/launches.json"
+test ! -s "$MOCK_NOTIFY_LOG"
+UNKNOWN_OUT="$(MOCK_HYPRCTL_FAIL=1 "$LAUNCH" --config "$TMP/status.json" --status --lang en)"
+jq -e '[.[] | select(.status == "unknown")] | length == 4' <<<"$UNKNOWN_OUT" >/dev/null
+if "$LAUNCH" --config "$TMP/status.json" --status --lang en >/dev/null 2>&1; then
+  STATUS_EXIT=0
+else
+  STATUS_EXIT=$?
+fi
+test "$STATUS_EXIT" -eq 0
+
+cat >"$TMP/app-only.json" <<'EOF'
+{
+  "notify": true,
+  "launchGraceSeconds": 60,
+  "apps": [
+    { "name": "Target App", "command": ["/bin/true"], "class": "target.App", "workspace": 1 },
+    { "name": "Other App", "command": ["/bin/true"], "class": "other.App", "workspace": 2 }
+  ]
+}
+EOF
+APP_DRY="$("$LAUNCH" --config "$TMP/app-only.json" --app "Target App" --dry-run --lang en)"
+jq -e '.plan | length == 1' <<<"$APP_DRY" >/dev/null
+jq -e '.plan[0].name == "Target App" and .launched == ["Target App"]' <<<"$APP_DRY" >/dev/null
+if "$LAUNCH" --config "$TMP/app-only.json" --app "No Such App" --dry-run --lang en >/dev/null 2>&1; then
+  echo "expected non-zero exit for unknown --app in dry-run" >&2
+  exit 1
+fi
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+: >"$MOCK_NOTIFY_LOG"
+if "$LAUNCH" --config "$TMP/app-only.json" --app "No Such App" --lang en >/dev/null 2>&1; then
+  echo "expected non-zero exit for unknown --app" >&2
+  exit 1
+fi
+test ! -s "$MOCK_NOTIFY_LOG"
+"$LAUNCH" --config "$TMP/app-only.json" --app "Target App" --lang en >/dev/null
+grep -Fq -- "Launching: Target App" "$MOCK_NOTIFY_LOG"
+! grep -Fq -- "Other App" "$MOCK_NOTIFY_LOG"
+jq -e 'keys | length == 1' "$XDG_STATE_HOME/omarchy-workspace-launcher/launches.json" >/dev/null
+STATUS_LAUNCH="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$TMP/status.json" --status --lang en)"
+STATUS_SINGLE="$("$LAUNCH" --config "$TMP/app-only.json" --app "Target App" --status --lang en)"
+jq -e 'type == "array" and length == 1 and .[0].name == "Target App" and .[0].status == "launching"' <<<"$STATUS_SINGLE" >/dev/null
+
+echo "15) Test automatic Hyprland rules sync on default config"
+DEFAULT_JSON="$XDG_CONFIG_HOME/omarchy/workspace-launcher.json"
+RULES_LUA="$XDG_CONFIG_HOME/hypr/workspace-launcher.lua"
+cp "$TMP/config.json" "$DEFAULT_JSON"
+rm -f "$RULES_LUA" "$RULES_LUA".bak.*
+: >"$MOCK_HYPRCTL_LOG"
+"$LAUNCH" --lang en >/dev/null
+test -f "$RULES_LUA"
+grep -Fq 'o.window({ class = "^org\\.example\\.App$" }, { workspace = "2 silent" })' "$RULES_LUA"
+grep -Fxq -- "reload" "$MOCK_HYPRCTL_LOG"
+test "$(head -n 1 "$MOCK_HYPRCTL_LOG")" = "reload"
+
+rm -f "$RULES_LUA" "$RULES_LUA".bak.*
+: >"$MOCK_HYPRCTL_LOG"
+"$LAUNCH" --dry-run --lang en >/dev/null
+"$LAUNCH" --status --lang en >/dev/null
+test ! -e "$RULES_LUA"
+! grep -Fxq -- "reload" "$MOCK_HYPRCTL_LOG"
+
+for _ in 1 2 3 4; do
+  touch -d '2000-01-01 00:00:00' "$RULES_LUA"
+  "$LAUNCH" --lang en >/dev/null
+done
+test "$(find "$XDG_CONFIG_HOME/hypr" -maxdepth 1 -name 'workspace-launcher.lua.bak.*' | wc -l)" -eq 3
+! find "$XDG_CONFIG_HOME/hypr" -maxdepth 1 -name '.workspace-launcher.lua.*.tmp' | grep -q .
+
+python3 - "$DEFAULT_JSON" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = {"notify": False, "apps": [{"name": "Synced App", "command": ["/bin/true"], "class": "synced.App", "workspace": 9}]}
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+PY
+: >"$MOCK_HYPRCTL_LOG"
+"$LAUNCH" --lang en >/dev/null
+grep -Fq 'o.window({ class = "^synced\\.App$" }, { workspace = "9 silent" })' "$RULES_LUA"
+! grep -Fq 'org\\.example\\.App' "$RULES_LUA"
+grep -Fxq -- "reload" "$MOCK_HYPRCTL_LOG"
+: >"$MOCK_HYPRCTL_LOG"
+"$LAUNCH" --lang en >/dev/null
+! grep -Fxq -- "reload" "$MOCK_HYPRCTL_LOG"
+test "$(find "$XDG_CONFIG_HOME/hypr" -maxdepth 1 -name 'workspace-launcher.lua.bak.*' | wc -l)" -eq 3
 
 echo "All tests passed."

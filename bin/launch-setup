@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import math
 import os
@@ -17,6 +19,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -404,6 +407,98 @@ def save_launches(path: Path, launches: dict[str, float]) -> None:
                 pass
 
 
+def load_rules_generator():
+    script = Path(__file__).resolve().with_name("generate-hypr-rules")
+    if not script.is_file():
+        raise RuntimeError("generate-hypr-rules is unavailable")
+    loader = importlib.machinery.SourceFileLoader("workspace_launcher_rules", str(script))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    if spec is None:
+        raise RuntimeError("generate-hypr-rules is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
+def prune_rule_backups(rules_path: Path, keep: int = 3) -> None:
+    try:
+        backups = list(rules_path.parent.glob(f"{rules_path.name}.bak.*"))
+    except OSError:
+        return
+    backups.sort(key=lambda item: item.name, reverse=True)
+    for stale in backups[keep:]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
+def sync_hypr_rules(config_path: Path) -> None:
+    """Keep the default Hyprland rules file fresh when the default config changes."""
+    if config_path != DEFAULT_CONFIG:
+        return
+    try:
+        json_mtime = config_path.stat().st_mtime_ns
+    except OSError:
+        return
+    rules_path = config_home() / "hypr" / "workspace-launcher.lua"
+    try:
+        lua_mtime = rules_path.stat().st_mtime_ns
+    except OSError:
+        lua_mtime = None
+    if lua_mtime is not None and lua_mtime >= json_mtime:
+        return
+
+    try:
+        generator = load_rules_generator()
+        lua_text = generator.generate_lua(config_path)
+    except Exception:
+        return
+
+    existed = rules_path.exists()
+    old_text: str | None = None
+    if existed:
+        try:
+            old_text = rules_path.read_text(encoding="utf-8")
+        except OSError:
+            old_text = None
+        try:
+            stamp = time.time_ns()
+            backup = rules_path.with_name(f"{rules_path.name}.bak.{stamp}")
+            suffix = 1
+            while backup.exists():
+                backup = rules_path.with_name(f"{rules_path.name}.bak.{stamp}-{suffix}")
+                suffix += 1
+            shutil.copy2(rules_path, backup)
+        except OSError:
+            pass
+        prune_rule_backups(rules_path)
+
+    try:
+        rules_path.parent.mkdir(parents=True, exist_ok=True)
+        generator.atomic_write(rules_path, lua_text)
+    except OSError:
+        return
+
+    if (not existed or old_text != lua_text) and shutil.which("hyprctl"):
+        try:
+            subprocess.run(
+                ["hyprctl", "reload"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def launch_detached(cmd: list[str]) -> bool:
     full_cmd = ["uwsm-app", "--", *cmd] if shutil.which("uwsm-app") else list(cmd)
     try:
@@ -428,14 +523,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Launch configured apps idempotently into silent workspaces.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to workspace-launcher.json")
     parser.add_argument("--dry-run", action="store_true", help="Print actions as JSON without launching, notifying or saving state")
+    parser.add_argument("--status", action="store_true", help="Print per-app status as JSON without launching, notifying or saving state")
+    parser.add_argument("--app", default=None, help="Restrict launch (or --dry-run/--status) to the app with this exact name")
     parser.add_argument("--lang", choices=["en", "pt", "pt-BR"], default=None, help="Override notification language")
     args = parser.parse_args()
 
     msg = MESSAGES[detect_lang(args.lang)]
     config_path = args.config.expanduser()
+    json_output = args.dry_run or args.status
 
     lock_fh = None
-    if not args.dry_run:
+    if not args.dry_run and not args.status:
         lock_fh = open_lock_file()
         if lock_fh is not None:
             try:
@@ -448,13 +546,13 @@ def main() -> int:
         try:
             notify_enabled, launch_grace, apps = load_config(config_path)
         except FileNotFoundError:
-            if args.dry_run:
+            if json_output:
                 print(json.dumps({"error": "no_config", "path": str(config_path)}))
                 return 1
             notify(msg["title"], msg["no_config"].format(path=str(args.config)), True, "normal")
             return 1
         except (OSError, ValueError, json.JSONDecodeError) as exc:
-            if args.dry_run:
+            if json_output:
                 print(json.dumps({"error": "invalid_config", "detail": str(exc)}))
                 return 1
             notify(
@@ -466,7 +564,7 @@ def main() -> int:
             return 1
 
         if not apps:
-            if args.dry_run:
+            if json_output:
                 print(json.dumps({"error": "empty_config", "path": str(config_path)}))
                 return 1
             notify(
@@ -475,6 +573,52 @@ def main() -> int:
                 notify_enabled,
             )
             return 1
+
+        if args.app is not None:
+            apps = [app for app in apps if app["name"] == args.app]
+            if not apps:
+                if json_output:
+                    print(json.dumps({"error": "app_not_found", "name": args.app}))
+                else:
+                    print(f"App not found in config: {args.app}", file=sys.stderr)
+                return 1
+
+        if args.status:
+            now = time.time()
+            launches = load_launches(state_file(), now, launch_grace)
+            open_classes = get_open_classes()
+            results: list[dict] = []
+            for app in apps:
+                class_open = bool(app["class"]) and open_classes is not None and app["class"] in open_classes
+                process_running = (
+                    not app["class"]
+                    and bool(app["process"])
+                    and is_process_running(app["process"])
+                )
+                if class_open or process_running:
+                    status = "open"
+                elif app["class"] and open_classes is None:
+                    status = "unknown"
+                else:
+                    last_launch = launches.get(app_key(app))
+                    if launch_grace > 0 and last_launch is not None and 0 <= now - last_launch < launch_grace:
+                        status = "launching"
+                    elif not executable_exists(app["command"][0]):
+                        status = "missing"
+                    else:
+                        status = "closed"
+                results.append(
+                    {
+                        "name": app["name"],
+                        "workspace": app["workspace"],
+                        "status": status,
+                    }
+                )
+            print(json.dumps(results, indent=2))
+            return 0
+
+        if not args.dry_run:
+            sync_hypr_rules(config_path)
 
         open_classes = get_open_classes()
         launched: list[str] = []

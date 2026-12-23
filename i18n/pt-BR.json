@@ -6,5 +6,11 @@
   "popup.emptyTitle": "Nenhum aplicativo configurado",
   "popup.emptyBody": "Copie examples/workspace-launcher.json para %1 e rode bin/generate-hypr-rules --write para gerar as regras silenciosas.",
   "popup.workspace": "WS %1",
-  "popup.launch": "Abrir setup"
+  "popup.launch": "Abrir setup",
+  "popup.createConfig": "Criar configuração padrão",
+  "popup.status.open": "Aberto",
+  "popup.status.launching": "Iniciando",
+  "popup.status.closed": "Fechado",
+  "popup.status.missing": "Ausente",
+  "popup.status.unknown": "Desconhecido"
 }

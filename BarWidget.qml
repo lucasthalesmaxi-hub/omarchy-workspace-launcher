@@ -25,10 +25,16 @@ BarWidget {
     var url = String(Qt.resolvedUrl("bin/launch-setup"))
     return url.indexOf("file://") === 0 ? decodeURIComponent(url.slice(7)) : url
   }
+  readonly property string exampleConfigPath: {
+    var url = String(Qt.resolvedUrl("examples/workspace-launcher.json"))
+    return url.indexOf("file://") === 0 ? decodeURIComponent(url.slice(7)) : url
+  }
 
   property var parsedApps: []
+  property var appStatuses: ({})
   property string configIcon: ""
   property bool popupOpen: false
+  property bool statusRefreshPending: false
 
   readonly property string iconGlyph: {
     var overrideIcon = root.sanitizeIcon(root.setting("icon", "") || "")
@@ -142,17 +148,107 @@ BarWidget {
     root.parsedApps = []
   }
 
-  function launchSetup() {
-    if (!root.bar) return
+  function launcherCommand(extraArgs) {
     var cmd = Commons.Util.shellQuote(root.launcherScript)
     if (root.configuredPath !== "") {
       cmd += " --config " + Commons.Util.shellQuote(root.configuredPath)
     }
+    for (var i = 0; i < extraArgs.length; i++) {
+      cmd += " " + Commons.Util.shellQuote(extraArgs[i])
+    }
+    return cmd
+  }
+
+  function launchSetup(fromPopup) {
+    if (!root.bar) return
+    root.bar.run(root.launcherCommand([]))
+    if (fromPopup) statusRefreshTimer.restart()
+  }
+
+  function launchApp(name) {
+    if (!root.bar) return
+    root.bar.run(root.launcherCommand(["--app", String(name || "")]))
+    statusRefreshTimer.restart()
+  }
+
+  function createDefaultConfig() {
+    if (!root.bar) return
+    var dest = root.configPath
+    var slash = dest.lastIndexOf("/")
+    var parent = slash > 0 ? dest.slice(0, slash) : dest
+    var cmd = "mkdir -p " + Commons.Util.shellQuote(parent)
+    cmd += " && { [ -e " + Commons.Util.shellQuote(dest) + " ] || cp "
+      + Commons.Util.shellQuote(root.exampleConfigPath) + " "
+      + Commons.Util.shellQuote(dest) + "; }"
     root.bar.run(cmd)
+    configFile.reload()
+    configReloadTimer.restart()
+  }
+
+  function refreshStatus() {
+    if (!root.launcherScript) return
+    if (statusProcess.running) {
+      root.statusRefreshPending = true
+      return
+    }
+    var cmd = [root.launcherScript, "--status"]
+    if (root.configuredPath !== "") {
+      cmd.push("--config")
+      cmd.push(root.configuredPath)
+    }
+    statusProcess.command = cmd
+    statusProcess.running = true
+  }
+
+  function applyStatus(raw) {
+    var map = {}
+    try {
+      var parsed = JSON.parse(String(raw || "[]"))
+      var list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.apps) ? parsed.apps : [])
+      var allowed = ["open", "launching", "missing", "unknown", "closed"]
+      for (var i = 0; i < list.length; i++) {
+        var item = list[i]
+        if (!item || typeof item !== "object") continue
+        var name = typeof item.name === "string" ? item.name : ""
+        var status = typeof item.status === "string" ? item.status : ""
+        if (!name || allowed.indexOf(status) === -1) continue
+        map[name] = status
+      }
+    } catch (e) {}
+    root.appStatuses = map
+  }
+
+  function statusFor(name) {
+    var key = String(name || "")
+    if (root.appStatuses && root.appStatuses[key] !== undefined) {
+      return String(root.appStatuses[key])
+    }
+    return ""
+  }
+
+  function statusLabel(status) {
+    if (status === "open") return strings.t("popup.status.open")
+    if (status === "launching") return strings.t("popup.status.launching")
+    if (status === "missing") return strings.t("popup.status.missing")
+    if (status === "unknown") return strings.t("popup.status.unknown")
+    if (status === "closed") return strings.t("popup.status.closed")
+    return ""
+  }
+
+  function statusColor(status) {
+    if (status === "open") return Commons.Color.accent
+    if (status === "launching") return Commons.Color.warning
+    if (status === "missing") return Commons.Color.urgent
+    return Commons.Color.muted
   }
 
   function close() {
     root.popupOpen = false
+  }
+
+  onPopupOpenChanged: {
+    if (root.popupOpen) root.refreshStatus()
+    else statusRefreshTimer.stop()
   }
 
   implicitWidth: root.vertical ? root.barSize : Math.max(button.implicitWidth, Style.space(26))
@@ -171,6 +267,34 @@ BarWidget {
     onFileChanged: reload()
     onLoaded: root.parseConfig(text())
     onLoadFailed: root.clearConfig()
+  }
+
+  Process {
+    id: statusProcess
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyStatus(text)
+    }
+    onExited: function(code) {
+      if (root.statusRefreshPending) {
+        root.statusRefreshPending = false
+        root.refreshStatus()
+      }
+    }
+  }
+
+  Timer {
+    id: statusRefreshTimer
+    interval: 500
+    repeat: false
+    onTriggered: root.refreshStatus()
+  }
+
+  Timer {
+    id: configReloadTimer
+    interval: 250
+    repeat: false
+    onTriggered: configFile.reload()
   }
 
   BarIconButton {
@@ -198,7 +322,7 @@ BarWidget {
         root.popupOpen = !root.popupOpen
       } else if (mouseButton === Qt.LeftButton) {
         root.popupOpen = false
-        root.launchSetup()
+        root.launchSetup(false)
       }
     }
   }
@@ -252,33 +376,111 @@ BarWidget {
       Repeater {
         model: root.parsedApps
 
-        Row {
+        Rectangle {
+          id: appRow
           required property var modelData
           width: column.width
-          spacing: Style.space(8)
+          height: rowContent.implicitHeight + Style.space(8)
+          radius: Style.space(5)
+          color: appRowArea.containsMouse ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent"
 
-          Text {
-            width: Math.max(0, parent.width - wsBadge.implicitWidth - Style.space(8))
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-            text: modelData.name
-            color: Commons.Color.popups.text
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
+          Behavior on color {
+            ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
           }
 
-          Text {
-            id: wsBadge
-            visible: modelData.workspace !== ""
-            textFormat: Text.PlainText
-            text: {
-              return strings.t("popup.workspace").arg(root.workspaceLabel(modelData.workspace))
+          Row {
+            id: rowContent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: Style.space(4)
+            anchors.rightMargin: Style.space(4)
+            spacing: Style.space(6)
+
+            Text {
+              width: Math.max(0, parent.width - wsBadge.implicitWidth - statusItem.implicitWidth - Style.space(18))
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              text: appRow.modelData.name
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
             }
-            color: Commons.Color.accent
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            font.bold: true
+
+            Text {
+              id: wsBadge
+              visible: appRow.modelData.workspace !== ""
+              textFormat: Text.PlainText
+              text: {
+                return strings.t("popup.workspace").arg(root.workspaceLabel(appRow.modelData.workspace))
+              }
+              color: Commons.Color.accent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+
+            Row {
+              id: statusItem
+              visible: root.statusFor(appRow.modelData.name) !== ""
+              spacing: Style.space(4)
+
+              Text {
+                textFormat: Text.PlainText
+                text: "●"
+                color: root.statusColor(root.statusFor(appRow.modelData.name))
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              Text {
+                textFormat: Text.PlainText
+                text: root.statusLabel(root.statusFor(appRow.modelData.name))
+                color: Commons.Color.popups.text
+                opacity: 0.7
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
+            }
           }
+
+          MouseArea {
+            id: appRowArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.launchApp(appRow.modelData.name)
+          }
+        }
+      }
+
+      Rectangle {
+        visible: root.parsedApps.length === 0
+        width: parent.width
+        height: Style.space(30)
+        radius: Style.space(6)
+        color: setupArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+        Behavior on color {
+          ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+        }
+
+        Text {
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: strings.t("popup.createConfig")
+          color: setupArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+          font.bold: true
+        }
+
+        MouseArea {
+          id: setupArea
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.createDefaultConfig()
         }
       }
 
@@ -310,7 +512,7 @@ BarWidget {
           cursorShape: Qt.PointingHandCursor
           onClicked: {
             root.popupOpen = false
-            root.launchSetup()
+            root.launchSetup(true)
           }
         }
       }
