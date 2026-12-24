@@ -1704,4 +1704,17 @@ if "$GEN" --config "$MIG_CFG/omarchy/workspace-launcher.json" --migrate --update
   exit 1
 fi
 
+echo "28) Test troubleshooting documentation anchors"
+grep -Fq '## Troubleshooting' "$ROOT/README.md"
+grep -Fq 'hyprctl configerrors' "$ROOT/README.md"
+grep -Fq 'StartupWMClass' "$ROOT/README.md"
+grep -Fq 'hyprctl clients -j' "$ROOT/README.md"
+grep -Fq -- '--discover --running' "$ROOT/README.md"
+grep -Fq '"$GEN" --doctor' "$ROOT/README.md"
+grep -Fq '"configVersion": 1' "$ROOT/README.md"
+grep -Fq '"classAliases":' "$ROOT/README.md"
+grep -Fq '"keybind": "SUPER + SHIFT + W"' "$ROOT/README.md"
+grep -Fq '"profiles": [' "$ROOT/README.md"
+grep -Fq 'enforceWorkspace' "$ROOT/README.md"
+
 echo "All tests passed."

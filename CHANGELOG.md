@@ -82,6 +82,19 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     doctor check. `README.md` documents the schema versioning and `--migrate`.
   - Final validation (2026-12-24): 27 test blocks in `tests/test-scripts.sh`,
     `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally.
+- **Improvement 10 — Troubleshooting documentation**
+  - New `## Troubleshooting` section in `README.md` covering silent-workspace
+    rules and `hyprctl configerrors`, Flatpak/Snap and `StartupWMClass`
+    differences, Electron apps that change class/title after mapping, finding
+    the real class/title with `hyprctl clients -j` and
+    `--discover --running`, a step-by-step `--doctor`/`--discover`/`--init`
+    walkthrough and a full reference config exercising `keybind`, multiple
+    `profiles` with `defaultProfile`, and the flexible
+    `classAliases`/`initialClass`/`matchTitle`/`enforceWorkspace` selectors.
+  - Block 28 of `tests/test-scripts.sh` verifies the troubleshooting anchors
+    are present in `README.md`.
+  - Final validation (2026-12-24): 28 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .` and `qmllint` passed locally.
 
 ### Changed
 
@@ -268,7 +281,7 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - [x] 7. More languages
 - [x] 8. More actions in the popup
 - [x] 9. Config schema versioning/migration
-- [ ] 10. Troubleshooting documentation
+- [x] 10. Troubleshooting documentation
 
 ## [1.0.0] - 2026-12-23
 

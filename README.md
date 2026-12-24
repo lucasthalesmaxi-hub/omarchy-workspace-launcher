@@ -427,6 +427,176 @@ while `schemaVersion: 1` remains the current plugin manifest schema. The
 optional fields added in 1.1.0 (`classAliases`, `initialClass`, `titleAliases`)
 do not require migrating 1.0.0 configurations.
 
+## Troubleshooting
+
+### 1. An app launches but lands on the wrong (or no) workspace
+
+The silent-workspace behavior comes from the generated Lua rules, not from the
+launch command itself:
+
+1. Regenerate the rules from your config:
+   ```bash
+   ~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules --write
+   ```
+2. Make sure `~/.config/hypr/hyprland.lua` still contains
+   `require("hypr.workspace-launcher")` at the end.
+3. Validate Hyprland without restarting your session:
+   ```bash
+   hyprctl configerrors
+   ```
+   A clean run prints nothing (or only "OK"-style output); any reported error
+   points at the exact line to fix.
+
+Remember that Hyprland evaluates `initialClass` when a window is first created.
+Apps that rename their class/title after mapping may need `classAliases`,
+`initialClass`, `titleAliases`, `matchTitle` or `enforceWorkspace` (see below).
+
+### 2. Flatpak and Snap apps
+
+Flatpak/Snap packages often expose a different window class than the native
+build. Two things help:
+
+- `bin/generate-hypr-rules --discover` already prefers `StartupWMClass` from the
+  `.desktop` file and falls back to the desktop file ID when it is absent.
+- Flatpak exports its `.desktop` entries under
+  `~/.local/share/flatpak/exports/share/applications` and
+  `/var/lib/flatpak/exports/share/applications`, both of which are scanned.
+
+If the discovered class still does not match, cross-reference the running window:
+
+```bash
+GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
+"$GEN" --discover "chrome" --running
+```
+
+Each entry then reports `observedClasses` (window `class` + `initialClass`) and
+`observedTitles` (window `title` + `initialTitle`). Copy those real values into
+`class`/`classAliases`/`initialClass` so the same JSON keeps working across the
+native, Flatpak and Snap builds.
+
+### 3. Electron apps that change class or title after mapping
+
+Electron apps (VS Code, Slack, Discord, some games and launchers) frequently map
+with one class/title and change it a moment later. Use the flexible selectors
+together so the window is detected both at mapping time and afterwards:
+
+```json
+{
+  "name": "Code",
+  "command": ["/usr/bin/code"],
+  "class": "code",
+  "classAliases": ["Code", "electron"],
+  "initialClass": "code",
+  "matchTitle": "Visual Studio Code",
+  "titleAliases": ["Code - Insiders"],
+  "workspace": 2
+}
+```
+
+- `class` / `classAliases` / `initialClass` are combined into one anchored class
+  regex, and `matchTitle` / `titleAliases` into one anchored title regex.
+- If the app is already running when the rule changes, `enforceWorkspace: true`
+  moves a matching window that appears late onto the configured workspace (with
+  an optional `enforceTimeoutSeconds`, default `12`, clamped to `1`–`30`).
+
+### 4. Finding the real class/title with `hyprctl`
+
+When a selector is not matching, inspect the live windows directly:
+
+```bash
+hyprctl clients -j
+```
+
+Look for `class`, `initialClass`, `title` and `initialTitle`. For a filtered,
+`.desktop`-aware version, use the plugin's discovery cross-reference:
+
+```bash
+~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules --discover --running
+```
+
+### 5. Step-by-step diagnostics and setup
+
+A recommended order when something is off:
+
+```bash
+GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
+
+# 1. Read-only diagnosis of config, executables, tools and Hyprland integration:
+"$GEN" --doctor          # human-readable
+"$GEN" --doctor --json   # machine-readable
+
+# 2. Discover what is installed (and, with --running, its real window values):
+"$GEN" --discover
+"$GEN" --discover "chrome,steam,code" --running
+
+# 3. (Re)create a config from installed apps, or migrate an existing one:
+"$GEN" --init
+"$GEN" --init --apps "steam,google chrome,qbittorrent"
+"$GEN" --migrate
+
+# 4. Generate the rules and check Hyprland:
+"$GEN" --write
+hyprctl configerrors
+```
+
+`--doctor` never writes, backs up or reloads anything; it exits `0` when there
+are no errors and `1` otherwise (warnings such as missing rules or missing
+`hyprland.lua` require do not fail it).
+
+### 6. Full reference config
+
+```json
+{
+  "icon": "󰊗",
+  "notify": true,
+  "launchGraceSeconds": 20,
+  "keybind": "SUPER + SHIFT + W",
+  "configVersion": 1,
+  "defaultProfile": "Work",
+  "profiles": [
+    {
+      "name": "Work",
+      "icon": "󰈙",
+      "apps": [
+        {
+          "name": "Google Chrome",
+          "command": ["/usr/bin/google-chrome-stable"],
+          "class": "google-chrome",
+          "classAliases": ["Google-chrome", "google-chrome-stable"],
+          "workspace": 1
+        },
+        {
+          "name": "Code",
+          "command": ["/usr/bin/code"],
+          "class": "code",
+          "classAliases": ["Code", "electron"],
+          "initialClass": "code",
+          "matchTitle": "Visual Studio Code",
+          "workspace": 2,
+          "enforceWorkspace": true,
+          "enforceTimeoutSeconds": 15
+        }
+      ]
+    },
+    {
+      "name": "Personal",
+      "apps": [
+        {
+          "name": "Steam",
+          "command": ["/usr/bin/steam"],
+          "class": "steam",
+          "workspace": 3
+        }
+      ]
+    }
+  ]
+}
+```
+
+This exercises `keybind`, multiple `profiles` with `defaultProfile`, and the
+flexible `classAliases`/`initialClass`/`matchTitle`/`enforceWorkspace` selectors
+in one config.
+
 ## Changelog
 
 Changes, release notes and improvement progress are recorded in [CHANGELOG.md](CHANGELOG.md).
