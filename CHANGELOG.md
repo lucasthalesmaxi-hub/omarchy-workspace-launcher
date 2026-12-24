@@ -15,6 +15,12 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Changed
 
+- Extracted shared configuration limits and window-selector/validation
+  helpers used by `bin/generate-hypr-rules` and `bin/launch-setup` into
+  `lib/workspace_launcher_common.py`; AUR packaging now installs `lib/*.py`.
+- Condensed `README.md` and the historical 1.1.0/1.2.0 `CHANGELOG.md` entries
+  while preserving all documented commands, anchors and progress markers.
+
 ### Fixed
 
 ## [1.7.0] - 2026-12-24
@@ -273,239 +279,49 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
-- **Improvement 7 — More languages**
-  - New Spanish catalog `i18n/es.json` covering every popup, tooltip, status
-    and setup-wizard string, alongside English (`en.json`) and Brazilian
-    Portuguese (`pt-BR.json`). Omarchy's `Translations` component follows the
-    selected language live, uses base-language catalogs for regional codes
-    such as `es-MX` and falls back to English for missing keys.
-  - `bin/launch-setup` now localizes notifications in Spanish (`--lang es`
-    and automatic detection from `~/.config/omarchy/language`,
-    `$XDG_CONFIG_HOME/omarchy/language`, `LC_ALL`/`LANG`) via new
-    `MESSAGES["es"]` entries and a shared `lang_code()` normalizer.
-  - Block 13 of `tests/test-scripts.sh` validates JSON shape, non-empty string
-    values, key parity and `%1`/`%2` placeholder parity against `en.json` for
-    every catalog present in `i18n/`, and checks every QML-used key in all
-    catalogs. New block 25 tests `--lang es`, language-file detection,
-    `LC_ALL`/`LANG` fallback, Spanish error notifications and rejection of
-    unsupported `--lang` values.
-  - `README.md` documents the bundled languages, language resolution order and
-    how to add another catalog.
-  - Final validation (2026-12-23): 25 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally.
-- **Improvement 8 — More actions in the popup**
-  - Per-app inline actions in the popup: edit an app's `name`, `workspace` and
-    window `class`, remove an app with a confirmation step, and force-relaunch
-    an app that is already open (bypassing open-window detection and the launch
-    grace period). All popup text stays on `Text.PlainText`.
-  - New **Refresh status** button re-queries `--status` on demand, and rows
-    show a warning when an app's executable is missing or its window class is
-    not configured.
-  - `bin/launch-setup` gains `--force` (launch the selected app(s) even when
-    open or within the grace period) and reports `executableMissing`,
-    `classKnown` and a `warnings` list (`missing_executable`, `unknown_class`)
-    in `--status` output.
-  - `bin/generate-hypr-rules` gains `--update-app INDEX` (read a JSON object
-    from stdin with any of `name`, `workspace`, `class`, `classAliases`,
-    `initialClass`, `process`, `matchTitle`, `titleAliases`, `enforceWorkspace`
-    and `enforceTimeoutSeconds`) and `--remove-app INDEX`, both resolving the
-    active/`--profile` app list, validating the full resulting config, creating
-    a timestamped backup and writing atomically.
-  - New i18n keys for actions, the inline editor, removal confirmation,
-    refresh and warnings across `en.json`, `pt-BR.json` and `es.json`.
-  - Block 26 of `tests/test-scripts.sh` covers `--force` (open and grace
-    bypass), status warnings, `--update-app`/`--remove-app` (success, backup,
-    preservation of unrelated fields, invalid patch/malformed JSON/out-of-range
-    rejection, profile targeting, removing the last app and action-flag
-    conflicts) and the new QML hooks. `README.md` documents the popup actions
-    and the new CLI flags.
-  - Final validation (2026-12-24): 26 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally.
-- **Improvement 9 — Config schema versioning and migration**
-  - New optional `configVersion` integer in the configuration JSON, kept
-    separate from `schemaVersion` in `manifest.json`. The current config version
-    is `1`; a config without `configVersion` is treated as legacy version `1`,
-    so existing configurations keep working unchanged.
-  - `bin/generate-hypr-rules` gains `--migrate`, which upgrades a config in
-    place: stamps `configVersion`, runs any pending migration steps, validates
-    the result, creates a timestamped backup and writes atomically. It is a
-    no-op (no write, no backup) when the config is already current.
-  - A `configVersion` newer than the plugin supports is rejected by `--migrate`,
-    `--doctor`, `--import`, `--update-app`, `--remove-app`, `--preview`/`--write`
-    and `bin/launch-setup`, so a downgraded plugin never misreads a newer config.
-  - `--doctor` now reports a missing `configVersion` as a warning (suggesting
-    `--migrate`) and an unsupported value as an error.
-  - Block 27 of `tests/test-scripts.sh` covers legacy stamping and backup,
-    no-op re-migration, rejection of newer/invalid `configVersion` values
-    (`--migrate`, `--doctor`, `--import`, `launch-setup`) and `--migrate`
-    action-flag conflicts; block 21 updated for the new `configVersion`
-    doctor check. `README.md` documents the schema versioning and `--migrate`.
-  - Final validation (2026-12-24): 27 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally.
-- **Improvement 10 — Troubleshooting documentation**
-  - New `## Troubleshooting` section in `README.md` covering silent-workspace
-    rules and `hyprctl configerrors`, Flatpak/Snap and `StartupWMClass`
-    differences, Electron apps that change class/title after mapping, finding
-    the real class/title with `hyprctl clients -j` and
-    `--discover --running`, a step-by-step `--doctor`/`--discover`/`--init`
-    walkthrough and a full reference config exercising `keybind`, multiple
-    `profiles` with `defaultProfile`, and the flexible
-    `classAliases`/`initialClass`/`matchTitle`/`enforceWorkspace` selectors.
-  - Block 28 of `tests/test-scripts.sh` verifies the troubleshooting anchors
-    are present in `README.md`.
-  - Final validation (2026-12-24): 28 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .` and `qmllint` passed locally.
-- **Future 1 — Declarative widget settings in the manifest**
-  - `manifest.json` now exposes `barWidget.defaults` and `barWidget.schema` for
-    `configPath`, `icon`, `tooltip`, `notify`, `launchGraceSeconds`,
-    `keybind`, `defaultProfile` and the advanced JSON-string `apps` field,
-    following the same defaults/schema contract used by other Omarchy plugins
-    and usable with `omarchy bar set ltm.workspace-launcher <key> <value>
-    [--json]` and Omarchy's settings UI.
-  - `BarWidget.qml` reads every setting through `root.setting(...)`, uses
-    `defaultProfile` when choosing the active profile, hides inline edit/remove
-    actions while a valid `apps` JSON override is active, and forwards
-    explicitly set overrides to `bin/launch-setup` via new flags
-    `--notify`/`--no-notify`, `--launch-grace SECONDS`, `--bind KEYBIND` and
-    `--apps-json JSON`. Unset fields keep falling back to
-    `workspace-launcher.json`, preserving full compatibility; invalid values
-    are ignored by the bar and rejected by the CLI.
-  - `bin/launch-setup` accepts the new override flags: notify toggle, launch
-    grace period (`0`–`300` seconds), rule-sync keybind override (empty string
-    disables the bind; no rewrite/backup when the generated Lua is unchanged)
-    and a validated JSON array of app entries overriding the root apps list.
-  - `README.md` documents every widget setting, precedence rules, `--json` usage
-    for non-string values and CLI examples.
-  - Block 29 of `tests/test-scripts.sh` validates the manifest
-    defaults/schema contract, static QML hooks and the override flags (notify,
-    launch grace, apps JSON, keybind rule sync/disable and invalid value
-    rejection).
-  - Final validation (2026-12-24): 29 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .` and `qmllint` passed locally.
-- **Future 2 — Background status service (`kind: service` + `keepLoaded`)**
-  - New `Service.qml` registered as the `service` entry point in
-    `manifest.json` alongside `bar-widget`, with `keepLoaded: true` so one
-    service instance survives plugin hot reloads and is shared by every
-    monitor/bar widget.
-  - The service polls `bin/launch-setup --status` every 10 seconds
-    (`refreshIntervalMs`), runs at most one status process at a time, validates
-    and bounds the JSON output (size, entry count, allowed statuses and warning
-    codes) and keeps live state in memory: `statuses`, `warnings`, `items`,
-    `lastError`, `hasLoaded`, `lastUpdatedAt`, `refreshing` plus counters
-    (`totalCount`, `openCount`, `launchingCount`, `missingCount`,
-    `warningItemCount`, `hasProblems`) intended for the live bar badge.
-  - New `ServiceLink.js` (`.pragma library`) lets widgets find the service
-    through `bar.shell.serviceFor(moduleName)` or the shared link used by
-    replacement bars, and reacts when the service loads, reloads or goes away.
-    Widgets push their resolved arguments (`configPath`, active profile and
-    manifest setting overrides) through `configure(args)`; changed arguments
-    reset the state and refresh.
-  - `BarWidget.qml` reads statuses/warnings from the shared service when
-    available, requests immediate refresh after launches/relaunches, inline
-    edits/removals and wizard saves, refreshes on popup open only when the
-    snapshot is older than 2 seconds (`refreshStatusIfStale(2000)`), uses the
-    shared refreshing state on the refresh button, and keeps the previous
-    on-demand `statusProcess` as fallback for minimal shells without service
-    support.
-  - CI `qmllint` validation and the README validation commands now lint both
-    `BarWidget.qml` and `Service.qml`; README documents the service lifecycle,
-    polling, sanitized state counters and fallback behavior.
-  - Block 30 of `tests/test-scripts.sh` validates the manifest service /
-    `keepLoaded` contract, `Service.qml` / `ServiceLink.js` / `BarWidget.qml`
-    hooks, the status JSON shape consumed by the service and the fallback
-    markers.
-  - Final validation (2026-12-24): 30 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` on both QML files, `omarchy agent
-    look plugin .`, and an offscreen Quickshell harness loading `Service.qml`
-    and exercising `configure()` / live status / error states passed locally.
-- **Future 3 — Live badge and alert indicator on the bar icon**
-  - New manifest widget settings `badge` (`enum`: `Count`, `Dot`,
-    `Highlight`, `None`; default `Count`) and `alertHighlight` (`boolean`;
-    default `true`) with defaults/schema entries and README documentation.
-  - `BarWidget.qml` now renders live state on the bar icon: `Count` shows a
-    localized `open/total` text next to the icon (using
-    `Commons.I18n.formatNumber`, hidden on vertical bars), `Dot` overlays an
-    accent dot while apps are not all open, and `Highlight` colors the icon in
-    the accent color. The icon turns the theme's urgent color when an alert is
-    active and `alertHighlight` is enabled.
-  - Alert conditions reuse the shared service counters and `--status`
-    warnings: broken config/status (`invalid_config`, `profile_not_found`,
-    `status_failed`, `invalid_status`; unconfigured `no_config`/`empty_config`
-    is not treated as an error), missing executable
-    (`missingExecutableCount`), and missing generated rules file
-    `~/.config/hypr/workspace-launcher.lua` while apps are configured.
-  - `Service.qml` now watches the generated rules file via `FileView`
-    (`rulesPath`, `rulesPresent`, `rulesAlert`, re-checked after every status
-    refresh) and exposes `missingExecutableCount` / `unknownClassCount`
-    helpers. The widget's local fallback status path computes the same counts
-    and alerts from its own `applyStatus()` state and local rules `FileView`.
-  - Tooltip appends the live `open/total` summary and alert reason; new
-    localized keys `tooltip.liveCount`, `tooltip.alertConfig`,
-    `tooltip.alertMissing` and `tooltip.alertRules` in `en`, `pt-BR` and `es`.
-  - Block 29 updated for the 10 manifest settings and new block 31 validates
-    the badge schema/options, QML/Service hooks, i18n keys and README/CHANGELOG
-    markers.
-  - Final validation (2026-12-24): 31 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` on `BarWidget.qml` and
-    `Service.qml`, `omarchy agent look plugin .`, and a Quickshell offscreen
-    harness exercising live badge/alert states passed locally.
-- **Future 4 — Searchable, keyboard-driven popup**
-  - The bar popup is now a `KeyboardPanel` with a filter field focused
-    automatically on open. Typing filters the app list by name, workspace and
-    window class; `↑`/`↓` move the highlighted selection, `Enter` launches the
-    selected app, `1`–`9` quick-launch the first nine filtered apps, `/` focuses
-    the filter and `Esc` closes the popup (or cancels an open edit/removal or
-    closes the wizard).
-  - Selected row highlighting follows the keyboard or filtered results; mouse
-    clicks select the clicked row before launching. The wizard search field
-    receives focus after discovery and `Esc` closes the wizard.
-  - New localized keys `popup.searchPlaceholder`, `popup.noMatches`,
-    `popup.keyboardHint` and `popup.settings` in `en`, `pt-BR` and `es`; the
-    popup now also has a **Settings** button next to refresh/launch.
-  - Block 32 of `tests/test-scripts.sh` validates the search/keyboard hooks,
-    i18n keys and popup markup.
-- **Future 5 — Shell/menu integration and full settings panel**
-  - `manifest.json` now declares `panel` in `kinds` with
-    `entryPoints.panel: "Settings.qml"` (alongside `bar-widget` and `service`,
-    with `keepLoaded: true`). `omarchy-shell shell summon ltm.workspace-launcher`
-    opens the dedicated settings overlay.
-  - New `Settings.qml` panel: responsive centered `OverlayWindow` card that
-    lists apps for the selected profile (chips when multiple profiles exist),
-    edits an app's `name`, `workspace`, `class` and `matchTitle` via
-    `--update-app`, removes apps with confirmation via `--remove-app`, edits
-    root settings (icon, notifications, launch grace, keybind, default profile)
-    via the new validated `--update-config` CLI flag, reloads the config, and
-    opens the existing guided setup wizard through the shared service.
-  - `Service.qml` registers an `IpcHandler` for target
-    `ltm.workspace-launcher` with `show`, `open`, `settings`, `wizard`, `hide`,
-    `close`, `toggle` and `refresh`, plus `wizardRequestSerial`/`requestWizard()`
-    so the panel can ask the focused bar widget to open its existing wizard.
-    `BarWidget.qml` handles the request and opens the settings panel from the
-    popup's new **Settings** button (with an `omarchy-shell` fallback for
-    replacement bars).
-  - `bin/generate-hypr-rules` gains `--update-config`, reading a JSON root patch
-    (`icon`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile`) from
-    stdin, validating the whole config, backing up with a timestamp and writing
-    atomically; empty `keybind`/`defaultProfile` remove those fields. Conflicts
-    with other action flags and `--profile` are rejected.
-  - CI `qmllint` validation and README validation commands now lint
-    `Settings.qml` too; README documents popup keyboard shortcuts, the settings
-    panel, shell/IPC summon commands, `--update-config` and Hyprland keybind
-    examples.
-  - Blocks 32 and 33 of `tests/test-scripts.sh` validate popup keyboard/search
-    hooks, panel/manifest/IPC/wizard hooks, all i18n keys used in `Settings.qml`
-    and `--update-config` success, backup, field removal, validation errors and
-    flag conflicts.
-  - Final validation (2026-12-24): 33 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` on `BarWidget.qml`, `Service.qml` and
-    `Settings.qml`, `omarchy agent look plugin .`, and offscreen Quickshell
-    harnesses exercising the service IPC/wizard request and the settings panel
-    (load, profile switch, app edit/remove, root update) passed locally.
-
+- **Improvement 7 — More languages:** added the Spanish catalog `i18n/es.json`
+  with full key/placeholder parity alongside `en` and `pt-BR`; `launch-setup
+  --lang es` localizes notifications, following Omarchy's language file and
+  `LC_ALL`/`LANG` fallback.
+- **Improvement 8 — More actions in the popup:** inline edit, remove
+  (confirmation) and force-relaunch actions, a **Refresh status** button and
+  warnings (`missing_executable`, `unknown_class`). Added `launch-setup --force`
+  and `generate-hypr-rules --update-app INDEX` / `--remove-app INDEX`, all with
+  full validation, timestamped backup and atomic writes.
+- **Improvement 9 — Config schema versioning and migration:** optional
+  `configVersion` (current `1`; absent treated as legacy `1`) and
+  `--migrate`; newer versions are rejected and `--doctor` warns when the field
+  is missing.
+- **Improvement 10 — Troubleshooting documentation:** new `## Troubleshooting`
+  section in `README.md` covering rules/`hyprctl configerrors`, Flatpak/Snap and
+  `StartupWMClass`, Electron selectors, `hyprctl clients -j`,
+  `--discover --running`, step-by-step diagnostics and a full reference config.
+- **Future 1 — Declarative widget settings in the manifest:**
+  `barWidget.defaults` + `barWidget.schema` for `configPath`, `icon`,
+  `tooltip`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile` and
+  JSON `apps`; the widget forwards overrides via `--notify`/`--no-notify`,
+  `--launch-grace`, `--bind` and `--apps-json`.
+- **Future 2 — Background status service (`kind: service` + `keepLoaded`):**
+  shared `Service.qml` with polling `--status`, sanitized live state/counters,
+  `ServiceLink.js` registration and local widget fallback.
+- **Future 3 — Live badge and alert indicator on the bar icon:** `badge`
+  (`Count`, `Dot`, `Highlight`, `None`), `alertHighlight`, live tooltip summary
+  and missing-rules alerts.
+- **Future 4 — Searchable, keyboard-driven popup:** `KeyboardPanel` with filter
+  focused on open, `↑`/`↓`, `Enter`, `1`–`9` shortcuts, `/`, `Esc` and a
+  Settings button.
+- **Future 5 — Shell/menu integration and full settings panel:**
+  `Settings.qml` (`kind: panel`, `omarchy-shell shell summon
+  ltm.workspace-launcher`), service `IpcHandler` (`show`/`settings`/`wizard`/
+  `toggle`/`refresh`), validated `--update-config`, and wizard request from the
+  panel.
 
 ### Changed
 
-- Configuration and manifest schemas remain backwards compatible (`schemaVersion: 1`, `configVersion: 1`): every feature added since 1.1.0 is optional or additive, so existing configurations keep working without migration.
+- Configuration and manifest schemas remain backwards compatible
+  (`schemaVersion: 1`, `configVersion: 1`): every feature added since 1.1.0 is
+  optional or additive, so existing configurations keep working without
+  migration.
 
 ### Fixed
 
@@ -513,171 +329,41 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
-- **Improvement 1 — Visual setup wizard in the popup**
-  - New **Setup wizard** button in the popup when no apps are configured,
-    keeping the existing buttons to create a default configuration and detect
-    installed apps (`--init`).
-  - Two-step flow: choose installed apps with search by name, `desktopId` and
-    class; then reorder the selection and adjust each app's workspace.
-  - Discovery via `bin/generate-hypr-rules --discover` using `Process` +
-    `StdioCollector`, with error handling and a retry option.
-  - Saves the configuration assembled in QML through the new
-    `bin/generate-hypr-rules --init PATH --from-json --force` flag, preserving
-    automatic backups, atomic writes and schema validation.
-  - Visual feedback for success (temporary notice in the popup and immediate
-    configuration reload) and errors (details inside the wizard).
-  - New i18n keys in `en.json` and `pt-BR.json`.
-  - Automated tests for `--from-json` (success, backup, refusing overwrite,
-    invalid JSON, invalid workspace and invalid flag combinations) and static
-    checks for the wizard hooks in QML.
-- **Improvement 2 — Diagnostics command `--doctor` / `--validate`**
-  - New `--doctor` and `--validate` alias flags in
-    `bin/generate-hypr-rules`, with human-readable output and `--json` for
-    automation.
-  - Read-only config validation: existence/readability, JSON, schema
-    (`notify`, `icon`, `launchGraceSeconds`, `keybind`, `defaultProfile`,
-    `apps` and `profiles`), invalid/duplicate workspaces and duplicate classes
-    or titles in each app list.
-  - Verifies each app executable, `bin/*` execute permissions, external tools
-    (`hyprctl`, `uwsm-app`, `notify-send`, `luac`) and generated rules
-    integration (`workspace-launcher.lua` exists and
-    `require("hypr.workspace-launcher")` is present in `hyprland.lua`).
-  - Exit code `0` when there are no errors and `1` when problems are found;
-    warnings (rules not generated, missing require, optional tools missing) do
-    not interrupt the command. `--doctor` never writes files, creates backups
-    or reloads Hyprland.
-  - Automated tests covering valid config, `--json` mode, aliases, absence of
-    writes/reload, warnings, broken JSON, invalid schema, missing executable,
-    duplicate workspaces/classes and flag conflicts.
-  - Final validation (2026-12-23): 21 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` and `--doctor` on the real installed
-    plugin config passed without errors (11 OK, 0 warnings, 0 errors).
-- Documentation of the visual wizard, the `--from-json` flag and the
-  `--doctor`/`--validate` diagnostics in `README.md`.
-- **Improvement 3 — Flexible window matching per application**
-  - New optional fields in the app schema (root and profiles):
-    `classAliases` (up to 32 alternative classes), `initialClass` and
-    `titleAliases` (up to 32 alternative titles), preserving compatibility
-    with existing configurations.
-  - `bin/launch-setup`: open-window detection accepts any class from
-    `class`/`classAliases`/`initialClass` against the Hyprland client's `class`
-    and `initialClass`, plus `matchTitle`/`titleAliases` against the window
-    title; apps with only an alias or `initialClass` also work as selectors
-    (including `--status`, `--dry-run`, `--app` and the `enforceWorkspace`
-    worker, which now receives the aliases).
-  - `bin/generate-hypr-rules`: combines multiple classes/titles into a safe
-    anchored regex (e.g. `"^(foo|bar)$"`) in a single `o.window(...)`, keeping
-    the previous format when there are no aliases and preserving
-    deduplication across profiles; `--init --from-json` preserves the new
-    fields.
-  - `--doctor` / `--validate`: validates types, limits and contents of
-    `classAliases`, `initialClass` and `titleAliases`, detects duplicate
-    classes/titles across all selectors (including aliases) and accepts the
-    new fields as valid selectors.
-  - New `--discover --running`: cross-references the `.desktop` scan with
-    `hyprctl clients -j` and adds `running`, `observedClasses`,
-    `observedTitles` and `windows` to each discovered app to suggest the real
-    class/title values; requires `--discover` and fails clearly when `hyprctl`
-    is unavailable.
-  - Automated tests covering detection by any alias, `initialClass` when the
-    class changes after mapping, `titleAliases`, valid Lua rules with
-    `luac -p`, deduplication across profiles, preservation via `--from-json`,
-    validation/duplicates in `--doctor`, `--discover --running`,
-    `enforceWorkspace` worker with alias/`initialClass` and `--running` usage
-    errors.
-  - Documentation of the new fields, flexible selector example and
-    `--discover --running` in `README.md`.
-  - Final validation (2026-12-23): 22 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` and `--doctor` on the real installed
-    plugin config passed without errors.
-- **Improvement 4 — Templates, presets and preview**
-  - New bundled templates in `examples/templates/work.json`,
-    `gaming.json` and `minimal.json` with sequential workspaces, available via
-    `bin/generate-hypr-rules --init [PATH] --template work|gaming|minimal`.
-  - Template files are validated with the full config schema before writing,
-    refuse to overwrite without `--force`, create the usual timestamped backup
-    when overwriting and share the atomic write path used by `--init`.
-  - New `--preview` / `--dry-run` flags print generated Lua rules to stdout
-    without creating or modifying files or backups, even when combined with
-    `--write`.
-  - New `--export [PROFILE]` prints the validated config JSON to stdout; with a
-    profile name it exports that profile as a standalone config (profile apps
-    and icon plus shared root settings, without `profiles`/`defaultProfile`).
-  - New `--import PATH` (or `-` for stdin) validates JSON and the full config
-    schema before writing to `--config`, backs up an existing destination as
-    `<PATH>.bak.<timestamp_ns>` and leaves the destination untouched on invalid
-    input. Action flag conflicts are rejected for `--template`, `--preview`,
-    `--export` and `--import`.
-  - Automated tests in block 23 of `tests/test-scripts.sh` covering template
-    generation/valid Lua output, template overwrite refusal and backup,
-    preview/dry-run leaving existing rules and backups untouched, profile
-    export, import with backup, stdin import, default destination, invalid
-    JSON/schema/missing source rejection and action flag conflicts.
-  - Documentation of templates, preview and export/import in `README.md`.
-  - Final validation (2026-12-23): 23 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` and `--doctor` on the real installed
-    plugin config passed without errors.
-- **Improvement 5 — CI with GitHub Actions**
-  - New workflow in `.github/workflows/validate.yml`, triggered on pushes to
-    `main`, pull requests and manual dispatch (`workflow_dispatch`), with
-    read-only permissions and concurrency cancellation.
-  - `tests` job on `ubuntu-latest`: installs `jq` and `lua5.4` (creating the
-    `luac` alias expected by the suite) and runs `./tests/test-scripts.sh`.
-  - `omarchy-validators` job: sparse-clones Omarchy's `bin/` validator and
-    `shell/` QML modules, then runs `omarchy plugin validate .` and
-    `qmllint -I /omarchy/shell BarWidget.qml` inside an `archlinux:base`
-    container with Qt 6 (`qt6-declarative`).
-  - Both jobs use `set -euo pipefail` and fail immediately if the test suite,
-    manifest validator or `qmllint` exits non-zero.
-  - Made the long process-name test in `tests/test-scripts.sh` portable to
-    Ubuntu runners using uutils coreutils by setting the process `comm` via
-    `/proc/self/comm` instead of symlinking `/bin/sleep`.
-  - README updated with the workflow status badge and a CI section describing
-    the jobs and how to run them locally.
-  - Final validation (2026-12-23): 23 test blocks in `tests/test-scripts.sh`,
-    `actionlint`, `omarchy plugin validate .` and `qmllint` passed locally;
-    the GitHub Actions **Validate** workflow passed both jobs (`Shell and
-    Python tests` and `Omarchy validators`) on push to `main` (run 51482109061).
-- **Improvement 6 — Versioning, changelog and releases**
-  - Documented the semantic versioning policy in `README.md` and
-    `CHANGELOG.md`: MAJOR for incompatible schema/CLI changes, MINOR for
-    backwards-compatible features and PATCH for backwards-compatible fixes or
-    documentation.
-  - Bumped `manifest.json` `version` from `1.0.0` to `1.1.0` for the
-    backwards-compatible features delivered in improvements 1–5 (visual setup
-    wizard, `--doctor`/`--validate`, flexible window matching, templates,
-    preview and export/import, GitHub Actions CI).
-  - Restructured `CHANGELOG.md` with a persistent `[Unreleased]` section, a
-    dated `[1.1.0] - 2026-12-23` section, schema compatibility notes, release
-    progress checkboxes and compare/release links; marked Improvement 6 as
-    completed.
-  - Added block 24 to `tests/test-scripts.sh` to validate semantic version
-    format, manifest/changelog version consistency, dated release headings,
-    `[Unreleased]`/`Added`/`Changed`/`Fixed` sections and README versioning
-    documentation.
-  - Published the `v1.1.0` annotated tag and GitHub Release for this release,
-    and a retrospective `v1.0.0` tag and GitHub Release at the base 1.0.0
-    commit.
-  - Final validation (2026-12-23): 24 test blocks in `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally, and
-    the GitHub Actions **Validate** workflow passed both jobs on push to
-    `main`.
+- **Improvement 1 — Visual setup wizard in the popup:** guided flow to discover
+  installed apps, search/select/reorder them and set workspaces, saving through
+  `generate-hypr-rules --init PATH --from-json --force` with validation,
+  timestamped backup and popup feedback.
+- **Improvement 2 — Diagnostics command `--doctor` / `--validate`:** read-only
+  checks for config/schema/duplicates, app executables, `bin/*` permissions,
+  external tools and generated-rules integration, with `--json`; exits `1` on
+  errors and never writes or reloads Hyprland.
+- **Improvement 3 — Flexible window matching per application:** optional
+  `classAliases`, `initialClass` and `titleAliases`, combined into anchored Lua
+  regexes, selector validation in `--doctor`, and `--discover --running` to
+  report live window classes/titles.
+- **Improvement 4 — Templates, presets and preview:** bundled
+  `work`/`gaming`/`minimal` templates (`--init --template`), read-only
+  `--preview`/`--dry-run`, and validated `--export [PROFILE]` / `--import PATH`
+  with backup and atomic writes.
+- **Improvement 5 — CI with GitHub Actions:**
+  `.github/workflows/validate.yml` runs shell/Python tests on Ubuntu and
+  Omarchy validators + `qmllint` in an Arch Linux container.
+- **Improvement 6 — Versioning, changelog and releases:** semantic versioning
+  policy, persistent `[Unreleased]` section, dated releases, compare links,
+  annotated tags and GitHub Releases (`v1.0.0`, `v1.1.0`).
 
 ### Changed
 
-- Configuration schema remains `schemaVersion: 1`: the fields added in 1.1.0
-  (`classAliases`, `initialClass`, `titleAliases`) are optional, so existing
-  1.0.0 configurations remain valid without migration.
+- Configuration schema remains `schemaVersion: 1`; the selector fields added in
+  1.1.0 are optional, so 1.0.0 configs remain valid without migration.
 - Translated `CHANGELOG.md` to English so all user-facing documentation matches
-  the English `README.md` and is accessible to an international audience.
+  the English `README.md`.
 
 ### Fixed
 
-- Documentation fixes: remaining Portuguese sections in `README.md` translated
-  to English, added a requirements section, linked `LICENSE`, updated the
-  flexible selector description and added a `/usr/share/omarchy` fallback to
-  the `qmllint` command; small wording fixes in `CHANGELOG.md` and recorded the
-  final validation for Improvement 3.
+- Documentation fixes: remaining Portuguese README sections translated,
+  requirements section and `LICENSE` link added, flexible selector description
+  updated and `/usr/share/omarchy` fallback for `qmllint` documented.
 
 ## Improvement progress (`MELHORIAS.txt`)
 
