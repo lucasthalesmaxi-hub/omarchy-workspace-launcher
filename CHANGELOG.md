@@ -13,6 +13,14 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [1.3.0] - 2026-12-24
+
+### Added
+
 - **Future 6 — One-command sanitized support report (`--support-report`)**
   - New `bin/generate-hypr-rules --support-report [PATH]` flag (and
     `--format txt|json`, `--json` alias) that writes one shareable sanitized
@@ -58,7 +66,10 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     validation, popup hooks, backup listing/restoration, invalid backup
     rejection and flag conflicts.
 
+
 ### Changed
+
+- New features are optional/backwards-compatible: `scenes` is an optional top-level list, `--support-report`, `--format`, `--list-backups` and `--restore-backup` are additive CLI flags, and `schemaVersion: 1` plus `configVersion: 1` are unchanged, so existing 1.2.0 configs keep working without migration.
 
 ### Fixed
 
@@ -510,7 +521,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/releases/tag/v1.0.0
