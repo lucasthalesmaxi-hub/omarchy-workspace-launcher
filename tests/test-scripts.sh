@@ -1049,4 +1049,183 @@ if XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$TMP/doctor-bad.json" --json >/de
   exit 1
 fi
 
+echo "22) Test flexible window matching (classAliases, initialClass, titleAliases) and --discover --running"
+cat >"$TMP/flex.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    {
+      "name": "Flex Class",
+      "command": ["/bin/true"],
+      "class": "primary.Class",
+      "classAliases": ["alias.One", "alias.Two"],
+      "initialClass": "initial.Class",
+      "workspace": 2
+    },
+    {
+      "name": "Flex Title",
+      "command": ["/bin/true"],
+      "matchTitle": "Primary Title",
+      "titleAliases": ["Alt Title (1)"],
+      "workspace": 3
+    },
+    {
+      "name": "Initial Only",
+      "command": ["/bin/true"],
+      "initialClass": "initial.Only",
+      "workspace": 4
+    }
+  ]
+}
+EOF
+FLEX_RULES="$("$GEN" --config "$TMP/flex.json")"
+grep -Fq 'o.window({ class = "^(primary\\.Class|alias\\.One|alias\\.Two|initial\\.Class)$" }, { workspace = "2 silent" })' <<<"$FLEX_RULES"
+grep -Fq 'o.window({ title = "^(Primary Title|Alt Title \\(1\\))$" }, { workspace = "3 silent" })' <<<"$FLEX_RULES"
+grep -Fq 'o.window({ class = "^initial\\.Only$" }, { workspace = "4 silent" })' <<<"$FLEX_RULES"
+printf '%s\n' "$FLEX_RULES" >"$TMP/flex.lua"
+luac -p "$TMP/flex.lua"
+
+FLEX_STATUS="$(MOCK_CLIENTS='[{"class":"alias.One","title":"x"},{"class":"Changed.Later","initialClass":"initial.Class","title":"y"},{"class":"anything","title":"Alt Title (1)"}]' "$LAUNCH" --config "$TMP/flex.json" --status --lang en)"
+jq -e '.[] | select(.name == "Flex Class") | .status == "open"' <<<"$FLEX_STATUS" >/dev/null
+jq -e '.[] | select(.name == "Flex Title") | .status == "open"' <<<"$FLEX_STATUS" >/dev/null
+jq -e '.[] | select(.name == "Initial Only") | .status == "closed"' <<<"$FLEX_STATUS" >/dev/null
+
+for alias in alias.One alias.Two; do
+  ALIAS_DRY="$(MOCK_CLIENTS="[{\"class\":\"$alias\",\"title\":\"Wrong Title\"}]" "$LAUNCH" --config "$TMP/flex.json" --dry-run --lang en)"
+  jq -e '.plan[] | select(.name == "Flex Class") | .reason == "already_open"' <<<"$ALIAS_DRY" >/dev/null
+done
+INITIAL_DRY="$(MOCK_CLIENTS='[{"class":"Changed.Later","initialClass":"initial.Only","title":"x"}]' "$LAUNCH" --config "$TMP/flex.json" --dry-run --lang en)"
+jq -e '.plan[] | select(.name == "Initial Only") | .reason == "already_open"' <<<"$INITIAL_DRY" >/dev/null
+INITIAL_MAPPED_DRY="$(MOCK_CLIENTS='[{"class":"Changed.Later","initialClass":"initial.Class","title":"x"}]' "$LAUNCH" --config "$TMP/flex.json" --dry-run --lang en)"
+jq -e '.plan[] | select(.name == "Flex Class") | .reason == "already_open"' <<<"$INITIAL_MAPPED_DRY" >/dev/null
+TITLE_ALIAS_DRY="$(MOCK_CLIENTS='[{"class":"Whatever","title":"Alt Title (1)"}]' "$LAUNCH" --config "$TMP/flex.json" --dry-run --lang en)"
+jq -e '.plan[] | select(.name == "Flex Title") | .reason == "already_open"' <<<"$TITLE_ALIAS_DRY" >/dev/null
+jq -e '.plan[] | select(.name == "Flex Class") | .action == "launch"' <<<"$TITLE_ALIAS_DRY" >/dev/null
+WRONG_DRY="$(MOCK_CLIENTS='[{"class":"alias.Three","title":"Wrong Title"}]' "$LAUNCH" --config "$TMP/flex.json" --dry-run --lang en)"
+jq -e '.plan[] | select(.name == "Flex Class") | .action == "launch"' <<<"$WRONG_DRY" >/dev/null
+jq -e '.plan[] | select(.name == "Flex Title") | .action == "launch"' <<<"$WRONG_DRY" >/dev/null
+jq -e '.plan[] | select(.name == "Initial Only") | .action == "launch"' <<<"$WRONG_DRY" >/dev/null
+
+cat >"$TMP/flex-profiles.json" <<'EOF'
+{
+  "notify": false,
+  "profiles": [
+    {
+      "name": "One",
+      "apps": [
+        {
+          "name": "Flex Shared",
+          "command": ["/bin/true"],
+          "class": "shared.Class",
+          "classAliases": ["shared.Alias"],
+          "workspace": 5
+        }
+      ]
+    },
+    {
+      "name": "Two",
+      "apps": [
+        {
+          "name": "Flex Shared",
+          "command": ["/bin/true"],
+          "class": "shared.Class",
+          "classAliases": ["shared.Alias"],
+          "workspace": 5
+        }
+      ]
+    }
+  ]
+}
+EOF
+FLEX_PROFILE_RULES="$("$GEN" --config "$TMP/flex-profiles.json")"
+test "$(grep -c 'o\.window' <<<"$FLEX_PROFILE_RULES")" -eq 1
+
+cat >"$TMP/flex-payload.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    {
+      "name": "Flex From Json",
+      "command": ["/bin/true"],
+      "classAliases": ["one.Class", "two.Class"],
+      "initialClass": "initial.Json",
+      "titleAliases": ["Title One", "Title Two"],
+      "workspace": 6
+    }
+  ]
+}
+EOF
+"$GEN" --init "$TMP/flex-init.json" --from-json <"$TMP/flex-payload.json" >/dev/null
+jq -e '.apps[0].classAliases == ["one.Class", "two.Class"] and .apps[0].initialClass == "initial.Json" and .apps[0].titleAliases == ["Title One", "Title Two"] and .apps[0].workspace == 6' "$TMP/flex-init.json" >/dev/null
+FLEX_INIT_RULES="$("$GEN" --config "$TMP/flex-init.json")"
+grep -Fq 'o.window({ class = "^(one\\.Class|two\\.Class|initial\\.Json)$", title = "^(Title One|Title Two)$" }, { workspace = "6 silent" })' <<<"$FLEX_INIT_RULES"
+printf '%s\n' "$FLEX_INIT_RULES" >"$TMP/flex-init.lua"
+luac -p "$TMP/flex-init.lua"
+
+FLEX_DOC_CFG="$TMP/flex-doctor-cfg"
+mkdir -p "$FLEX_DOC_CFG/omarchy"
+cp "$TMP/flex.json" "$FLEX_DOC_CFG/omarchy/workspace-launcher.json"
+FLEX_DOC_JSON="$(XDG_CONFIG_HOME="$FLEX_DOC_CFG" "$GEN" --config "$FLEX_DOC_CFG/omarchy/workspace-launcher.json" --doctor --json)"
+jq -e '.ok == true and .summary.errors == 0' <<<"$FLEX_DOC_JSON" >/dev/null
+cat >"$TMP/flex-bad.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    {
+      "name": "Bad Aliases",
+      "command": ["/bin/true"],
+      "class": "bad.Class",
+      "classAliases": "not-array",
+      "initialClass": 5,
+      "titleAliases": ["good", "bad\nline"],
+      "workspace": 1
+    },
+    {
+      "name": "Alias One",
+      "command": ["/bin/true"],
+      "class": "first.Class",
+      "classAliases": ["shared.Alias"],
+      "workspace": 2
+    },
+    {
+      "name": "Alias Two",
+      "command": ["/bin/true"],
+      "class": "second.Class",
+      "classAliases": ["shared.Alias"],
+      "workspace": 3
+    }
+  ]
+}
+EOF
+if FLEX_BAD_DOC="$(XDG_CONFIG_HOME="$FLEX_DOC_CFG" "$GEN" --config "$TMP/flex-bad.json" --doctor 2>&1)"; then
+  echo "expected --doctor to fail for invalid alias fields" >&2
+  exit 1
+fi
+grep -Fq "'classAliases' must be a JSON array" <<<"$FLEX_BAD_DOC"
+grep -Fq "'initialClass' must be a string" <<<"$FLEX_BAD_DOC"
+grep -Fq "invalid 'titleAliases' value 'bad line'" <<<"$FLEX_BAD_DOC"
+grep -Fq "duplicate class 'shared.Alias'" <<<"$FLEX_BAD_DOC"
+
+DISC_PLAIN="$(disc_run --discover "ztestchrome")"
+jq -e '.[0] | has("running") | not' <<<"$DISC_PLAIN" >/dev/null
+RUNNING_JSON="$(MOCK_CLIENTS='[{"address":"0xabc","class":"ChangedChrome","initialClass":"ZTestChromeWM","title":"ZTest Chrome Window","workspace":{"id":2,"name":"2"}}]' disc_run --discover "ztestchrome,zteststeam" --running)"
+jq -e 'length == 2' <<<"$RUNNING_JSON" >/dev/null
+jq -e '.[] | select(.desktopId == "ztestchrome.desktop") | .running == true and .observedClasses == ["ChangedChrome", "ZTestChromeWM"] and .observedTitles == ["ZTest Chrome Window"] and (.windows | length == 1) and .windows[0].class == "ChangedChrome" and .windows[0].initialClass == "ZTestChromeWM" and .windows[0].workspace == 2' <<<"$RUNNING_JSON" >/dev/null
+jq -e '.[] | select(.desktopId == "zteststeam.desktop") | .running == false and .observedClasses == [] and .observedTitles == [] and .windows == []' <<<"$RUNNING_JSON" >/dev/null
+if "$GEN" --running >/dev/null 2>&1; then
+  echo "expected --running without --discover to fail" >&2
+  exit 1
+fi
+if MOCK_HYPRCTL_FAIL=1 disc_run --discover "ztestchrome" --running >/dev/null 2>&1; then
+  echo "expected --discover --running to fail when hyprctl fails" >&2
+  exit 1
+fi
+
+: >"$MOCK_HYPRCTL_LOG"
+MOCK_CLIENTS='[{"address":"0xaaa","class":"alias.One","title":"x","workspace":{"id":1,"name":"1"}}]' "$LAUNCH" --enforce-worker --worker-class "" --worker-class-aliases '["alias.One"]' --worker-initial-class "" --worker-title "" --worker-title-aliases '[]' --worker-workspace 6 --worker-timeout 1 --worker-existing ""
+grep -Fq -- 'dispatch movetoworkspacesilent 6,address:0xaaa' "$MOCK_HYPRCTL_LOG"
+: >"$MOCK_HYPRCTL_LOG"
+MOCK_CLIENTS='[{"address":"0xbbb","class":"Changed","initialClass":"initial.Class","title":"x","workspace":{"id":1,"name":"1"}}]' "$LAUNCH" --enforce-worker --worker-class "" --worker-class-aliases '[]' --worker-initial-class "initial.Class" --worker-title "" --worker-title-aliases '[]' --worker-workspace 7 --worker-timeout 1 --worker-existing ""
+grep -Fq -- 'dispatch movetoworkspacesilent 7,address:0xbbb' "$MOCK_HYPRCTL_LOG"
+
 echo "All tests passed."

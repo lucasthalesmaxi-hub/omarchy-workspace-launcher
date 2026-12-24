@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -21,6 +22,8 @@ MAX_PROFILES = 16
 MAX_NAME_LEN = 80
 MAX_PROFILE_NAME_LEN = 40
 MAX_MATCH_TITLE_LEN = 120
+MAX_ALIASES = 32
+MAX_ALIAS_LEN = 120
 MAX_WORKSPACE_LEN = 64
 MAX_CONFIG_BYTES = 1_048_576
 MAX_ARG_LEN = 512
@@ -246,6 +249,85 @@ def filter_discovered(apps: list[dict], query: str | None) -> list[dict]:
     return matches
 
 
+def get_running_clients() -> list[dict]:
+    if not shutil.which("hyprctl"):
+        raise ValueError("hyprctl is not available in PATH")
+    try:
+        res = subprocess.run(
+            ["hyprctl", "clients", "-j"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"failed to run hyprctl clients -j: {exc}") from exc
+    if res.returncode != 0:
+        raise ValueError(f"hyprctl clients -j failed with exit code {res.returncode}")
+    try:
+        data = json.loads(res.stdout or "[]")
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid JSON from hyprctl clients -j: {exc}") from exc
+    if not isinstance(data, list):
+        raise ValueError("unexpected hyprctl clients -j output (expected a JSON array)")
+    return [client for client in data if isinstance(client, dict)]
+
+
+def discovery_match_keys(app: dict) -> set[str]:
+    keys: set[str] = set()
+    for value in (app.get("class"), app.get("desktopId")):
+        if not isinstance(value, str):
+            continue
+        key = value.strip().lower()
+        if not key:
+            continue
+        keys.add(key)
+        if key.endswith(".desktop"):
+            keys.add(key[:-8])
+    return keys
+
+
+def annotate_running_apps(apps: list[dict], clients: list[dict]) -> list[dict]:
+    annotated: list[dict] = []
+    for app in apps:
+        app_keys = discovery_match_keys(app)
+        observed_classes: set[str] = set()
+        observed_titles: set[str] = set()
+        windows: list[dict] = []
+        for client in clients:
+            client_keys = {
+                value.strip().lower()
+                for value in (client.get("class"), client.get("initialClass"))
+                if isinstance(value, str) and value.strip()
+            }
+            if not app_keys or not (app_keys & client_keys):
+                continue
+            for field in ("class", "initialClass"):
+                value = client.get(field)
+                if isinstance(value, str) and value.strip():
+                    observed_classes.add(value)
+            for field in ("title", "initialTitle"):
+                value = client.get(field)
+                if isinstance(value, str) and value:
+                    observed_titles.add(value)
+            window: dict = {}
+            for field in ("address", "class", "initialClass", "title", "initialTitle"):
+                value = client.get(field)
+                if isinstance(value, str):
+                    window[field] = value
+            workspace = client.get("workspace")
+            if isinstance(workspace, dict):
+                window["workspace"] = workspace.get("id")
+            windows.append(window)
+        item = dict(app)
+        item["running"] = bool(windows)
+        item["observedClasses"] = sorted(observed_classes)
+        item["observedTitles"] = sorted(observed_titles)
+        item["windows"] = windows
+        annotated.append(item)
+    return annotated
+
+
 def match_score(query: str, app: dict) -> int | None:
     needle = query.strip().lower()
     if not needle:
@@ -382,6 +464,56 @@ def normalize_match_title(value: object) -> str:
     return value
 
 
+def normalize_class_value(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or len(text) > MAX_ALIAS_LEN:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return ""
+    return text
+
+
+def normalize_aliases(value: object, validator) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    aliases: list[str] = []
+    for item in value[:MAX_ALIASES]:
+        clean = validator(item)
+        if clean and clean not in aliases:
+            aliases.append(clean)
+    return aliases
+
+
+def normalize_class_aliases(value: object) -> list[str]:
+    return normalize_aliases(value, normalize_class_value)
+
+
+def normalize_title_aliases(value: object) -> list[str]:
+    return normalize_aliases(value, normalize_match_title)
+
+
+def class_selectors(app: dict) -> list[str]:
+    selectors: list[str] = []
+    for candidate in [app.get("class", ""), *app.get("classAliases", []), app.get("initialClass", "")]:
+        if isinstance(candidate, str) and candidate and candidate not in selectors:
+            selectors.append(candidate)
+    return selectors
+
+
+def title_selectors(app: dict) -> list[str]:
+    selectors: list[str] = []
+    for candidate in [app.get("matchTitle", ""), *app.get("titleAliases", [])]:
+        if isinstance(candidate, str) and candidate and candidate not in selectors:
+            selectors.append(candidate)
+    return selectors
+
+
+def has_window_selector(app: dict) -> bool:
+    return bool(class_selectors(app)) or bool(title_selectors(app))
+
+
 def workspace_target(value: object) -> str:
     if isinstance(value, bool) or value is None:
         return ""
@@ -429,10 +561,11 @@ def parse_init_app(entry: object) -> dict | None:
     if win_class and any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in win_class):
         win_class = ""
     match_title = normalize_match_title(entry.get("matchTitle"))
+    title_aliases = normalize_title_aliases(entry.get("titleAliases"))
+    class_aliases = normalize_class_aliases(entry.get("classAliases"))
+    initial_class = normalize_class_value(entry.get("initialClass"))
     workspace = workspace_value(entry.get("workspace"))
     if not name or workspace is None or not valid_command(entry.get("command")):
-        return None
-    if not win_class and not match_title:
         return None
     app = {
         "name": name,
@@ -440,8 +573,16 @@ def parse_init_app(entry: object) -> dict | None:
         "class": win_class,
         "workspace": workspace,
     }
+    if class_aliases:
+        app["classAliases"] = class_aliases
+    if initial_class:
+        app["initialClass"] = initial_class
     if match_title:
         app["matchTitle"] = match_title
+    if title_aliases:
+        app["titleAliases"] = title_aliases
+    if not has_window_selector(app):
+        return None
     return app
 
 
@@ -497,17 +638,24 @@ def parse_rule_app(entry: object) -> dict | None:
     if win_class and any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in win_class):
         win_class = ""
     match_title = normalize_match_title(entry.get("matchTitle"))
+    title_aliases = normalize_title_aliases(entry.get("titleAliases"))
+    class_aliases = normalize_class_aliases(entry.get("classAliases"))
+    initial_class = normalize_class_value(entry.get("initialClass"))
     target = workspace_target(entry.get("workspace"))
     if not name or not target or not valid_command(entry.get("command")):
         return None
-    if not win_class and not match_title:
-        return None
-    return {
+    app = {
         "name": name,
         "class": win_class,
+        "classAliases": class_aliases,
+        "initialClass": initial_class,
         "matchTitle": match_title,
+        "titleAliases": title_aliases,
         "workspace": target,
     }
+    if not has_window_selector(app):
+        return None
+    return app
 
 
 def parse_app_entries(entries: list) -> list[dict]:
@@ -548,25 +696,29 @@ def parse_profiles(data: dict) -> list[dict]:
     return profiles
 
 
-def rule_line(app: dict) -> tuple[tuple[str, str, str], str]:
+def combined_regex(values: list[str]) -> str:
+    if len(values) == 1:
+        return regex_anchor(values[0])
+    return "^(" + "|".join(regex_escape(value) for value in values) + ")$"
+
+
+def rule_line(app: dict) -> tuple[tuple[tuple[str, ...], tuple[str, ...], str], str]:
     target = app["workspace"]
     ws_str = target if "silent" in target.split() else f"{target} silent"
-    win_class = app["class"]
-    match_title = app["matchTitle"]
-    if win_class and match_title:
-        class_pattern = lua_escape(regex_anchor(win_class))
-        title_pattern = lua_escape(regex_anchor(match_title))
+    classes = class_selectors(app)
+    titles = title_selectors(app)
+    class_pattern = lua_escape(combined_regex(classes)) if classes else ""
+    title_pattern = lua_escape(combined_regex(titles)) if titles else ""
+    if classes and titles:
         line = (
             f'o.window({{ class = "{class_pattern}", title = "{title_pattern}" }}, '
             f'{{ workspace = "{lua_escape(ws_str)}" }})'
         )
-    elif win_class:
-        pattern = lua_escape(regex_anchor(win_class))
-        line = f'o.window({{ class = "{pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})'
+    elif classes:
+        line = f'o.window({{ class = "{class_pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})'
     else:
-        pattern = lua_escape(regex_anchor(match_title))
-        line = f'o.window({{ title = "{pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})'
-    return (win_class, match_title, ws_str), line
+        line = f'o.window({{ title = "{title_pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})'
+    return (tuple(sorted(classes)), tuple(sorted(titles)), ws_str), line
 
 
 def keybind_line(keybind: str, config_path: Path) -> str:
@@ -625,7 +777,7 @@ def generate_lua(
         lines.append(keybind_line(keybind, config_path))
         lines.append("")
 
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[tuple[str, ...], tuple[str, ...], str]] = set()
     count = 0
     for app in entries:
         key, line = rule_line(app)
@@ -640,7 +792,7 @@ def generate_lua(
         count += 1
 
     if count == 0:
-        raise ValueError("no apps with 'class' or 'matchTitle' and a valid 'workspace' found")
+        raise ValueError("no apps with a window selector and a valid 'workspace' found")
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -782,6 +934,45 @@ def doctor_diagnose_app_list(
                     errors.append("'class' contains control characters")
                     win_class = ""
 
+        class_aliases: list[str] = []
+        raw_class_aliases = entry.get("classAliases")
+        if raw_class_aliases is not None:
+            if not isinstance(raw_class_aliases, list):
+                errors.append("'classAliases' must be a JSON array")
+            else:
+                if len(raw_class_aliases) > MAX_ALIASES:
+                    add_doctor_check(
+                        checks,
+                        f"limit:classAliases:{scope}:{index}",
+                        "warning",
+                        f"{label} ({display}): {len(raw_class_aliases)} classAliases found; only the first {MAX_ALIASES} are used",
+                    )
+                for alias in raw_class_aliases[:MAX_ALIASES]:
+                    if not isinstance(alias, str):
+                        errors.append("'classAliases' entries must be strings")
+                        continue
+                    clean_alias = normalize_class_value(alias)
+                    if not clean_alias:
+                        errors.append(
+                            f"invalid 'classAliases' value '{comment_text(alias)}' (empty, too long or containing control characters)"
+                        )
+                    elif clean_alias not in class_aliases:
+                        class_aliases.append(clean_alias)
+
+        raw_initial = entry.get("initialClass")
+        initial_class = ""
+        if raw_initial is not None:
+            if not isinstance(raw_initial, str):
+                errors.append("'initialClass' must be a string")
+            else:
+                initial_class = normalize_class_value(raw_initial)
+                if not initial_class and raw_initial.strip():
+                    errors.append(
+                        "invalid 'initialClass' (empty, too long or containing control characters)"
+                    )
+                elif raw_initial and not raw_initial.strip():
+                    errors.append("'initialClass' must not be blank")
+
         raw_title = entry.get("matchTitle")
         match_title = ""
         if raw_title is not None:
@@ -796,8 +987,35 @@ def doctor_diagnose_app_list(
                 elif raw_title and not raw_title.strip():
                     errors.append("'matchTitle' must not be blank")
 
-        if not win_class and not match_title:
-            errors.append("needs 'class' or 'matchTitle'")
+        title_aliases: list[str] = []
+        raw_title_aliases = entry.get("titleAliases")
+        if raw_title_aliases is not None:
+            if not isinstance(raw_title_aliases, list):
+                errors.append("'titleAliases' must be a JSON array")
+            else:
+                if len(raw_title_aliases) > MAX_ALIASES:
+                    add_doctor_check(
+                        checks,
+                        f"limit:titleAliases:{scope}:{index}",
+                        "warning",
+                        f"{label} ({display}): {len(raw_title_aliases)} titleAliases found; only the first {MAX_ALIASES} are used",
+                    )
+                for alias in raw_title_aliases[:MAX_ALIASES]:
+                    if not isinstance(alias, str):
+                        errors.append("'titleAliases' entries must be strings")
+                        continue
+                    clean_alias = normalize_match_title(alias)
+                    if not clean_alias:
+                        errors.append(
+                            f"invalid 'titleAliases' value '{comment_text(alias)}' (empty, too long or containing control characters)"
+                        )
+                    elif clean_alias not in title_aliases:
+                        title_aliases.append(clean_alias)
+
+        if not win_class and not class_aliases and not initial_class and not match_title and not title_aliases:
+            errors.append(
+                "needs a window selector ('class', 'classAliases', 'initialClass', 'matchTitle' or 'titleAliases')"
+            )
 
         target = workspace_target(entry.get("workspace"))
         if not target:
@@ -829,26 +1047,36 @@ def doctor_diagnose_app_list(
         else:
             seen_workspaces[ws_key] = display
 
-        if win_class:
-            if win_class in seen_classes:
+        own_classes: set[str] = set()
+        for class_value in [win_class, *class_aliases, initial_class]:
+            if not class_value or class_value in own_classes:
+                continue
+            own_classes.add(class_value)
+            if class_value in seen_classes:
                 add_doctor_check(
                     checks,
                     f"class:{scope}:{index}",
                     "error",
-                    f"{scope}: duplicate class '{win_class}' used by {seen_classes[win_class]} and {display}",
+                    f"{scope}: duplicate class '{class_value}' used by {seen_classes[class_value]} and {display}",
                 )
             else:
-                seen_classes[win_class] = display
-        if match_title:
-            if match_title in seen_titles:
+                seen_classes[class_value] = display
+
+        own_titles: set[str] = set()
+        for title_value in [match_title, *title_aliases]:
+            if not title_value or title_value in own_titles:
+                continue
+            own_titles.add(title_value)
+            if title_value in seen_titles:
+                label_text = "matchTitle" if title_value == match_title else "title"
                 add_doctor_check(
                     checks,
                     f"title:{scope}:{index}",
                     "error",
-                    f"{scope}: duplicate matchTitle '{match_title}' used by {seen_titles[match_title]} and {display}",
+                    f"{scope}: duplicate {label_text} '{title_value}' used by {seen_titles[title_value]} and {display}",
                 )
             else:
-                seen_titles[match_title] = display
+                seen_titles[title_value] = display
     return apps
 
 
@@ -1175,6 +1403,11 @@ def main() -> int:
         help="List installed .desktop applications as JSON, optionally filtered by comma-separated substrings",
     )
     parser.add_argument(
+        "--running",
+        action="store_true",
+        help="With --discover: cross-reference open Hyprland windows (hyprctl clients -j) and report observed classes/titles",
+    )
+    parser.add_argument(
         "--init",
         nargs="?",
         const=str(DEFAULT_CONFIG),
@@ -1214,6 +1447,7 @@ def main() -> int:
                 or args.from_json
                 or args.apps is not None
                 or args.discover is not None
+                or args.running
                 or args.write is not None
                 or args.bind is not None
                 or args.profile is not None
@@ -1232,10 +1466,14 @@ def main() -> int:
                 raise ValueError("--from-json requires --init")
             if args.apps is not None:
                 raise ValueError("--from-json cannot be used together with --apps")
+        if args.running and args.discover is None:
+            raise ValueError("--running requires --discover")
         if args.discover is not None and args.init is not None:
             raise ValueError("--discover and --init cannot be used together")
         if args.discover is not None:
             apps = filter_discovered(discover_apps(), args.discover)
+            if args.running:
+                apps = annotate_running_apps(apps, get_running_clients())
             print(json.dumps(apps, indent=2, ensure_ascii=False))
             return 0
         if args.init is not None:

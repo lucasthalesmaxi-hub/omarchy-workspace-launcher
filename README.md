@@ -11,10 +11,10 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Tray-aware:** when an app has a `class`, that window class is authoritative; a running process without a visible window (e.g. Steam minimized to tray) is asked to reopen its window instead of being skipped.
 - **No shell injection:** `command` entries are argv arrays executed directly without a shell; tooltip markup is neutralized and all popup text uses `Text.PlainText`.
 - **Multiple setup profiles:** configure optional `profiles` in the same JSON and switch the active profile from the popup, with middle-click or scroll on the bar icon. The chosen profile is persisted and the generated Lua rules cover every profile at once.
-- **Delayed window matching:** per-app `matchTitle` (exact Hyprland window title) and optional post-launch `enforceWorkspace` fallback move windows that appear late or change class/title after mapping.
-- **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config, deduplicating rules shared by profiles.
-- **App autodiscovery (`.desktop`):** `bin/generate-hypr-rules --discover [QUERY]` scans XDG/Flatpak `.desktop` entries and prints their `name`, `command`, `class`, `classSource` and `desktopId` as JSON; `--init [PATH]` writes a ready-to-use config from installed apps.
-- **Installation diagnostics (`--doctor` / `--validate`):** `bin/generate-hypr-rules --doctor` checks the config file, schema, app executables, duplicate/invalid workspaces and selectors, `bin/*` permissions, external tools (`hyprctl`, `uwsm-app`, `notify-send`, `luac`), and whether `workspace-launcher.lua` exists and is loaded by `~/.config/hypr/hyprland.lua`. Supports `--json`, never writes or reloads Hyprland, and exits `1` when errors are found.
+- **Delayed window matching:** per-app `matchTitle` (exact Hyprland window title), `classAliases`, `initialClass` and `titleAliases` make the same JSON work across X11/Wayland, Flatpak/Snap, Electron and different app versions; optional post-launch `enforceWorkspace` fallback moves windows that appear late or change class/title after mapping.
+- **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config, combining class/title aliases into safe alternation regexes and deduplicating rules shared by profiles.
+- **App autodiscovery (`.desktop`):** `bin/generate-hypr-rules --discover [QUERY]` scans XDG/Flatpak `.desktop` entries and prints their `name`, `command`, `class`, `classSource` and `desktopId` as JSON; `--init [PATH]` writes a ready-to-use config from installed apps. Add `--running` to cross-reference open Hyprland windows (`hyprctl clients -j`) and report each app's `running` state, `observedClasses`, `observedTitles` and matching `windows`.
+- **Installation diagnostics (`--doctor` / `--validate`):** `bin/generate-hypr-rules --doctor` checks the config file, schema, app executables, duplicate/invalid workspaces and selectors (`class`, `classAliases`, `initialClass`, `matchTitle`, `titleAliases`), `bin/*` permissions, external tools (`hyprctl`, `uwsm-app`, `notify-send`, `luac`), and whether `workspace-launcher.lua` exists and is loaded by `~/.config/hypr/hyprland.lua`. Supports `--json`, never writes or reloads Hyprland, and exits `1` when errors are found.
 - **Visual setup wizard in the popup:** when no apps are configured, the popup's **Visual setup wizard** button scans installed apps, lets you search and select them, then reorder the selection and choose each app's workspace before saving `workspace-launcher.json` through `--init --from-json --force` (with the same automatic backup and validation as the CLI). Success and errors are shown directly in the popup.
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
@@ -53,6 +53,15 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
 
    `--discover` ignores `Hidden=true`/`NoDisplay=true` entries and non-`Application` types, strips XDG field codes (`%u`, `%f`, `%U`, ...) from `Exec`, and uses `StartupWMClass` (or the `.desktop` file ID when absent) as `class`; user entries override system/Flatpak entries with the same desktop ID. `--init [PATH]` refuses to overwrite an existing file unless `--force` is passed (which first creates `<PATH>.bak.<timestamp_ns>` and writes atomically). Without `--apps`, it prioritizes common apps or the first entries with `StartupWMClass`, assigning sequential workspaces `1, 2, 3...`. `--init [PATH] --from-json [--force]` reads a workspace-launcher JSON config from stdin, validates it with the same rules and writes it using the same backup/atomic-write path. Inside the empty bar popup, the **Detect installed apps (`--init`)** button also runs this scan, while **Visual setup wizard** opens the guided search/select/order/workspace flow and saves through `--from-json`.
 
+   To see which apps are currently open and discover their real window classes/titles, cross-reference the `.desktop` scan with `hyprctl clients -j`:
+
+   ```bash
+   "$GEN" --discover --running
+   "$GEN" --discover "chrome,steam,code" --running
+   ```
+
+   Each entry then includes `running`, `observedClasses` (window `class` and `initialClass` values), `observedTitles` (window `title` and `initialTitle` values) and the matching `windows` objects. Use those observed values to fill `class`, `classAliases`, `initialClass`, `matchTitle` or `titleAliases`. `--running` requires `--discover` and exits with code `1` if `hyprctl` is unavailable or its output is invalid.
+
 2. Edit `~/.config/omarchy/workspace-launcher.json` (all fields below are optional except `apps` entries):
 
    ```json
@@ -86,16 +95,36 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
 
    - `command`: array of strings (`[executable, arg1, ...]`); a bare string is rejected.
    - `class`: exact Hyprland window class (check with `hyprctl clients -j`). When set, it is the authoritative "is it open?" check.
-   - `process` *(optional)*: exact process name (matches the kernel `comm` name or `/proc/<pid>/cmdline` argv[0] basename, restricted to your UID; works even for names longer than 15 characters). Used as the detection check when `class` is empty; an app with a class but only a background process (no window) is treated as closed so relaunching can bring its window back.
+   - `classAliases` *(optional, up to 32 strings)*: alternative window classes accepted as the same app (for example Flatpak/Snap/Electron variants). Any listed class is matched during open-window detection and combined into the generated Lua rule as a safe anchored regex such as `"^(foo|bar)$"`.
+   - `initialClass` *(optional string)*: matches the `initialClass` field reported by `hyprctl clients -j` as well as the current class. It can be used alone as the window selector or together with `class`/`classAliases`, and is included in the generated Lua class regex.
+   - `process` *(optional)*: exact process name (matches the kernel `comm` name or `/proc/<pid>/cmdline` argv[0] basename, restricted to your UID; works even for names longer than 15 characters). Used as the detection check when no window selector is configured; an app with a window selector but only a background process (no window) is treated as closed so relaunching can bring its window back.
    - `workspace`: positive workspace number (`>= 1`) or string (`silent` is appended automatically in generated rules). Non-positive numbers and empty values are ignored.
-   - `matchTitle` *(optional, up to 120 chars)*: exact Hyprland window title to match. When combined with `class`, both must match; when used without `class`, the title alone identifies the app window. The generated Lua rule uses both `class` and `title` patterns.
+   - `matchTitle` *(optional, up to 120 chars)*: exact Hyprland window title to match. When combined with a class selector, both must match; when used without a class selector, the title alone identifies the app window. The generated Lua rule uses both `class` and `title` patterns.
+   - `titleAliases` *(optional, up to 32 strings, each up to 120 chars)*: alternative exact window titles accepted together with `matchTitle` during detection and combined into the generated Lua title regex. Works standalone when no class selector is configured.
    - `enforceWorkspace` *(optional, default `false`)*: after launching this app, start a detached background watcher for up to `enforceTimeoutSeconds` (default `12`, clamped to `1`–`30`) and move any newly appearing matching window that opens on another workspace to the configured workspace with `hyprctl dispatch movetoworkspacesilent`.
    - `launchGraceSeconds` *(optional, default `20`)*: after the plugin launches an app, repeated clicks within this many seconds skip it (`already_launching`) so slow-starting apps are not launched twice. Set `0` to disable.
    - `keybind` *(optional, root-level, up to 64 chars)*: Hyprland key combination such as `"SUPER + SHIFT + W"` (no quotes, newlines or control characters inside the value). When set, generated `workspace-launcher.lua` includes `o.bind(...)` running this plugin's `bin/launch-setup` at its absolute path, with `--config <path>` appended when a custom config path is used. Override the JSON value for one generation with `--bind "SUPER + SHIFT + ALT + W"`.
    - `notify`: set to `false` to silence launch/error notifications. If the config file is missing or unparseable, error notifications still fall back to enabled.
    - Config paths follow `XDG_CONFIG_HOME` when set, otherwise `~/.config`.
 
-   > **Note:** Hyprland evaluates `initialClass` when a window is first created. If an app (Electron, Steam, some Wine/Proton titles) changes its window class or title after mapping, use `matchTitle` and/or `enforceWorkspace: true`; verify the actual values with `hyprctl clients -j`.
+   > **Note:** Hyprland evaluates `initialClass` when a window is first created. If an app (Electron, Steam, some Wine/Proton titles, Flatpak/Snap builds) changes its window class or title after mapping, verify the real values with `hyprctl clients -j` or `generate-hypr-rules --discover --running`, then add `initialClass`, `classAliases`, `titleAliases` and/or `matchTitle`, or enable `enforceWorkspace: true`.
+
+   Flexible selector example for an app whose class changes after mapping:
+
+   ```json
+   {
+     "name": "Code",
+     "command": ["/usr/bin/code"],
+     "class": "code",
+     "classAliases": ["Code", "electron"],
+     "initialClass": "code",
+     "matchTitle": "Visual Studio Code",
+     "titleAliases": ["Code - Insiders"],
+     "workspace": 2
+   }
+   ```
+
+   In open-window detection, `class` matches if any configured class selector matches the window's `class` or `initialClass`, and `matchTitle` matches if any configured title selector matches the window's `title`; when both a class and a title selector are configured, both must match. The generated Lua rule combines all class selectors into one anchored `class` regex and all title selectors into one anchored `title` regex, so a single `o.window(...)` entry still covers the app and remains deduplicated across profiles.
 
 ### Multiple profiles (`profiles`)
 
@@ -199,8 +228,9 @@ GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
 
 - config file existence/readability, valid JSON and schema validation (`notify`,
   `icon`, `launchGraceSeconds`, `keybind`, `defaultProfile`, `apps`, `profiles`);
-- invalid or duplicate workspaces, duplicate classes and duplicate `matchTitle`
-  values within each app list;
+- invalid or duplicate workspaces, duplicate class selectors (`class`,
+  `classAliases`, `initialClass`) and duplicate titles (`matchTitle`,
+  `titleAliases`) within each app list, plus invalid alias arrays/entries;
 - whether each configured app executable exists (`PATH` or absolute path);
 - execute permission of `bin/*` scripts;
 - external tools used by the flow: `hyprctl`, `uwsm-app`, `notify-send`, `luac`;

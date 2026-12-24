@@ -32,6 +32,8 @@ MAX_MATCH_TITLE_LEN = 120
 MAX_ARG_LEN = 512
 MAX_ARGS = 32
 MAX_WORKSPACE_LEN = 64
+MAX_ALIASES = 32
+MAX_ALIAS_LEN = 120
 MAX_CONFIG_BYTES = 1_048_576
 MAX_STATE_BYTES = 65_536
 MAX_STATE_ENTRIES = 128
@@ -213,6 +215,28 @@ def normalize_match_title(value: object) -> str:
     return value
 
 
+def normalize_class_value(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or len(text) > MAX_ALIAS_LEN:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return ""
+    return text
+
+
+def normalize_aliases(value: object, validator) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    aliases: list[str] = []
+    for item in value[:MAX_ALIASES]:
+        clean = validator(item)
+        if clean and clean not in aliases:
+            aliases.append(clean)
+    return aliases
+
+
 def parse_app_entries(apps_raw: list) -> list[dict]:
     apps: list[dict] = []
     for entry in apps_raw:
@@ -235,9 +259,12 @@ def parse_app_entries(apps_raw: list) -> list[dict]:
             continue
 
         win_class = clean_text(entry.get("class"))
+        class_aliases = normalize_aliases(entry.get("classAliases"), normalize_class_value)
+        initial_class = normalize_class_value(entry.get("initialClass"))
         proc_name = clean_text(entry.get("process"))
         workspace = normalize_workspace(entry.get("workspace"))
         match_title = normalize_match_title(entry.get("matchTitle"))
+        title_aliases = normalize_aliases(entry.get("titleAliases"), normalize_match_title)
         enforce_workspace = entry.get("enforceWorkspace", False) is True
         enforce_timeout = parse_enforce_timeout(entry.get("enforceTimeoutSeconds"))
         apps.append(
@@ -245,9 +272,12 @@ def parse_app_entries(apps_raw: list) -> list[dict]:
                 "name": name,
                 "command": list(cmd),
                 "class": win_class,
+                "classAliases": class_aliases,
+                "initialClass": initial_class,
                 "process": proc_name,
                 "workspace": workspace,
                 "matchTitle": match_title,
+                "titleAliases": title_aliases,
                 "enforceWorkspace": enforce_workspace,
                 "enforceTimeoutSeconds": enforce_timeout,
             }
@@ -339,22 +369,42 @@ def get_open_classes() -> set[str] | None:
     }
 
 
+def class_selectors(app: dict) -> list[str]:
+    selectors: list[str] = []
+    for candidate in [app.get("class", ""), *app.get("classAliases", []), app.get("initialClass", "")]:
+        if isinstance(candidate, str) and candidate and candidate not in selectors:
+            selectors.append(candidate)
+    return selectors
+
+
+def title_selectors(app: dict) -> list[str]:
+    selectors: list[str] = []
+    for candidate in [app.get("matchTitle", ""), *app.get("titleAliases", [])]:
+        if isinstance(candidate, str) and candidate and candidate not in selectors:
+            selectors.append(candidate)
+    return selectors
+
+
 def has_window_selector(app: dict) -> bool:
-    return bool(app.get("class")) or bool(app.get("matchTitle"))
+    return bool(class_selectors(app)) or bool(title_selectors(app))
 
 
 def window_matches(app: dict, client: dict) -> bool:
-    win_class = app.get("class", "")
-    match_title = app.get("matchTitle", "")
-    if not win_class and not match_title:
+    classes = class_selectors(app)
+    titles = title_selectors(app)
+    if not classes and not titles:
         return False
-    if win_class:
+    if classes:
         client_class = client.get("class")
-        if not isinstance(client_class, str) or client_class != win_class:
+        client_initial = client.get("initialClass")
+        if not (
+            (isinstance(client_class, str) and client_class in classes)
+            or (isinstance(client_initial, str) and client_initial in classes)
+        ):
             return False
-    if match_title:
+    if titles:
         client_title = client.get("title")
-        if not isinstance(client_title, str) or client_title != match_title:
+        if not isinstance(client_title, str) or client_title not in titles:
             return False
     return True
 
@@ -510,7 +560,17 @@ def read_active_profile() -> str:
 
 
 def app_key(app: dict) -> str:
-    return "\x1f".join([app["class"], app["process"], *app["command"]])
+    parts = [app["class"], app["process"], *app["command"]]
+    extra: list[str] = []
+    if app.get("classAliases"):
+        extra.append("aliases:" + "\x1e".join(app["classAliases"]))
+    if app.get("initialClass"):
+        extra.append("initial:" + app["initialClass"])
+    if app.get("matchTitle"):
+        extra.append("title:" + app["matchTitle"])
+    if app.get("titleAliases"):
+        extra.append("titles:" + "\x1e".join(app["titleAliases"]))
+    return "\x1f".join(parts + extra)
 
 
 def load_launches(path: Path, now: float, grace: float) -> dict[str, float]:
@@ -663,7 +723,7 @@ def spawn_enforce_worker(app: dict, existing_addresses: set[str]) -> None:
     target = sanitize_dispatch_workspace(app.get("workspace", ""))
     if not target:
         return
-    if not app.get("class") and not app.get("matchTitle"):
+    if not has_window_selector(app):
         return
     script = Path(__file__).resolve()
     cmd = [
@@ -672,8 +732,14 @@ def spawn_enforce_worker(app: dict, existing_addresses: set[str]) -> None:
         "--enforce-worker",
         "--worker-class",
         app.get("class", ""),
+        "--worker-class-aliases",
+        json.dumps(app.get("classAliases", [])),
+        "--worker-initial-class",
+        app.get("initialClass", ""),
         "--worker-title",
         app.get("matchTitle", ""),
+        "--worker-title-aliases",
+        json.dumps(app.get("titleAliases", [])),
         "--worker-workspace",
         target,
         "--worker-timeout",
@@ -694,9 +760,27 @@ def spawn_enforce_worker(app: dict, existing_addresses: set[str]) -> None:
         pass
 
 
+def parse_worker_aliases(raw: str, validator) -> list[str]:
+    try:
+        data = json.loads(raw or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    aliases: list[str] = []
+    for item in data[:MAX_ALIASES]:
+        clean = validator(item)
+        if clean and clean not in aliases:
+            aliases.append(clean)
+    return aliases
+
+
 def run_enforce_worker(
     class_name: str,
+    class_aliases_raw: str,
+    initial_class: str,
     match_title: str,
+    title_aliases_raw: str,
     workspace: str,
     timeout_raw: str,
     existing_raw: str,
@@ -706,7 +790,16 @@ def run_enforce_worker(
     title = re.sub(r"[\x00-\x1f\x7f]", " ", match_title or "")
     if not title.strip():
         title = ""
-    if not target or (not win_class and not title):
+    class_aliases = parse_worker_aliases(class_aliases_raw, normalize_class_value)
+    title_aliases = parse_worker_aliases(title_aliases_raw, normalize_match_title)
+    app = {
+        "class": win_class,
+        "classAliases": class_aliases,
+        "initialClass": normalize_class_value(initial_class),
+        "matchTitle": title,
+        "titleAliases": title_aliases,
+    }
+    if not target or not has_window_selector(app):
         return 0
     try:
         timeout = float(timeout_raw)
@@ -720,7 +813,6 @@ def run_enforce_worker(
         for part in (existing_raw or "").split(",")
         if ADDRESS_RE.match(part)
     }
-    app = {"class": win_class, "matchTitle": title}
     deadline = time.monotonic() + timeout
 
     while True:
@@ -789,7 +881,10 @@ def main() -> int:
     parser.add_argument("--lang", choices=["en", "pt", "pt-BR"], default=None, help="Override notification language")
     parser.add_argument("--enforce-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--worker-class", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--worker-class-aliases", default="[]", help=argparse.SUPPRESS)
+    parser.add_argument("--worker-initial-class", default="", help=argparse.SUPPRESS)
     parser.add_argument("--worker-title", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--worker-title-aliases", default="[]", help=argparse.SUPPRESS)
     parser.add_argument("--worker-workspace", default="", help=argparse.SUPPRESS)
     parser.add_argument("--worker-timeout", default=str(DEFAULT_ENFORCE_TIMEOUT_SECONDS), help=argparse.SUPPRESS)
     parser.add_argument("--worker-existing", default="", help=argparse.SUPPRESS)
@@ -798,7 +893,10 @@ def main() -> int:
     if args.enforce_worker:
         return run_enforce_worker(
             args.worker_class,
+            args.worker_class_aliases,
+            args.worker_initial_class,
             args.worker_title,
+            args.worker_title_aliases,
             args.worker_workspace,
             args.worker_timeout,
             args.worker_existing,

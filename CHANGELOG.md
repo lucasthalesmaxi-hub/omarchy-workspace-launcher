@@ -49,12 +49,43 @@ e o projeto usa versionamento semântico.
     (11 OK, 0 avisos, 0 erros).
 - Documentação do assistente visual, da flag `--from-json` e do diagnóstico
   `--doctor`/`--validate` no `README.md`.
+- **Melhoria 3 — Correspondência flexível de janelas por aplicativo**
+  - Novos campos opcionais no schema dos apps (raiz e perfis):
+    `classAliases` (até 32 classes alternativas), `initialClass` e
+    `titleAliases` (até 32 títulos alternativos), preservando compatibilidade
+    com configurações existentes.
+  - `bin/launch-setup`: detecção de janela aberta passa a aceitar qualquer
+    classe de `class`/`classAliases`/`initialClass` contra `class` e
+    `initialClass` do `hyprctl clients`, além de `matchTitle`/`titleAliases`
+    contra o título; apps com apenas alias ou `initialClass` também funcionam
+    como seletores (incluindo `--status`, `--dry-run`, `--app` e o worker de
+    `enforceWorkspace`, que agora recebe os aliases).
+  - `bin/generate-hypr-rules`: combina múltiplas classes/títulos em regex
+    ancorada segura (ex.: `"^(foo|bar)$"`) em um único `o.window(...)`,
+    mantendo o formato anterior quando não há aliases e preservando a
+    deduplicação entre perfis; `--init --from-json` preserva os novos campos.
+  - `--doctor` / `--validate`: valida tipos, limites e conteúdo de
+    `classAliases`, `initialClass` e `titleAliases`, detecta classes/títulos
+    duplicados entre todos os seletores (incluindo aliases) e aceita os novos
+    campos como seletores válidos.
+  - Novo `--discover --running`: cruza o scan de `.desktop` com
+    `hyprctl clients -j` e acrescenta `running`, `observedClasses`,
+    `observedTitles` e `windows` a cada app descoberto para sugerir os valores
+    reais de classe/título; exige `--discover` e falha claramente se
+    `hyprctl` estiver indisponível.
+  - Testes automatizados cobrindo detecção por qualquer alias, `initialClass`
+    quando a classe muda após o mapeamento, `titleAliases`, regras Lua válidas
+    com `luac -p`, deduplicação entre perfis, preservação via `--from-json`,
+    validação/duplicidade no `--doctor`, `--discover --running`, worker de
+    `enforceWorkspace` com alias/`initialClass` e erros de uso de `--running`.
+  - Documentação dos novos campos, exemplo de seletor flexível e de
+    `--discover --running` no `README.md`.
 
 ## Progresso das melhorias (`MELHORIAS.txt`)
 
 - [x] 1. Assistente visual de configuração no popup
 - [x] 2. Comando de diagnóstico `--doctor` / `--validate`
-- [ ] 3. Correspondência flexível de janelas por aplicativo
+- [x] 3. Correspondência flexível de janelas por aplicativo
 - [ ] 4. Templates, presets e pré-visualização
 - [ ] 5. CI no GitHub Actions
 - [ ] 6. Versionamento, changelog e releases
