@@ -1486,4 +1486,143 @@ if "$LAUNCH" --config "$TMP/es-lang.json" --dry-run --lang fr >/dev/null 2>&1; t
   exit 1
 fi
 
+echo "26) Test popup actions backend: --force relaunch, status warnings, --update-app and --remove-app"
+cat >"$TMP/force.json" <<'EOF'
+{"notify": false, "launchGraceSeconds": 60, "apps": [
+  {"name": "Force App", "command": ["/bin/true"], "class": "force.App", "workspace": 1}
+]}
+EOF
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+F_OPEN="$(MOCK_CLIENTS='[{"class":"force.App"}]' "$LAUNCH" --config "$TMP/force.json" --dry-run --lang en)"
+jq -e '.plan[0].reason == "already_open" and (.launched | length) == 0' <<<"$F_OPEN" >/dev/null
+F_FORCE="$(MOCK_CLIENTS='[{"class":"force.App"}]' "$LAUNCH" --config "$TMP/force.json" --app "Force App" --force --dry-run --lang en)"
+jq -e '.plan[0].action == "launch" and .launched == ["Force App"]' <<<"$F_FORCE" >/dev/null
+: >"$MOCK_NOTIFY_LOG"
+"$LAUNCH" --config "$TMP/force.json" --lang en >/dev/null
+F_GRACE="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$TMP/force.json" --app "Force App" --dry-run --lang en)"
+jq -e '.plan[0].reason == "already_launching"' <<<"$F_GRACE" >/dev/null
+F_GRACE_FORCE="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$TMP/force.json" --app "Force App" --force --dry-run --lang en)"
+jq -e '.plan[0].action == "launch"' <<<"$F_GRACE_FORCE" >/dev/null
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+
+cat >"$TMP/warn.json" <<'EOF'
+{"notify": false, "apps": [
+  {"name": "Has Class", "command": ["/bin/true"], "class": "warn.Has", "workspace": 1},
+  {"name": "No Class", "command": ["/bin/true"], "process": "bash", "workspace": 2},
+  {"name": "Missing Bin", "command": ["/nonexistent/warn-missing"], "class": "warn.Missing", "workspace": 3}
+]}
+EOF
+WARN_STATUS="$(MOCK_CLIENTS='[{"class":"warn.Has"}]' "$LAUNCH" --config "$TMP/warn.json" --status --lang en)"
+jq -e '.[] | select(.name == "Has Class") | .status == "open" and .classKnown == true and .executableMissing == false and (.warnings | length) == 0' <<<"$WARN_STATUS" >/dev/null
+jq -e '.[] | select(.name == "No Class") | .classKnown == false and (.warnings | index("unknown_class") != null)' <<<"$WARN_STATUS" >/dev/null
+jq -e '.[] | select(.name == "Missing Bin") | .status == "missing" and .executableMissing == true and (.warnings | index("missing_executable") != null)' <<<"$WARN_STATUS" >/dev/null
+
+cat >"$TMP/mutate.json" <<'EOF'
+{
+  "notify": false,
+  "keybind": "SUPER + SHIFT + W",
+  "apps": [
+    { "name": "Mutate One", "command": ["/bin/true"], "class": "mutate.One", "workspace": 1, "process": "mutone" },
+    { "name": "Mutate Two", "command": ["/bin/true"], "class": "mutate.Two", "workspace": 2 }
+  ]
+}
+EOF
+cp "$TMP/mutate.json" "$TMP/mutate-before.json"
+printf '%s\n' '{"name":"Mutate One Edited","workspace":3,"class":"mutate.OneNew"}' | "$GEN" --config "$TMP/mutate.json" --update-app 1 >/dev/null
+jq -e '.keybind == "SUPER + SHIFT + W" and .apps[0].name == "Mutate One Edited" and .apps[0].workspace == 3 and .apps[0].class == "mutate.OneNew" and .apps[0].process == "mutone" and (.apps | length) == 2' "$TMP/mutate.json" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'mutate.json.bak.*' | wc -l)" -eq 1
+cmp -s "$(find "$TMP" -maxdepth 1 -name 'mutate.json.bak.*' | head -n1)" "$TMP/mutate-before.json"
+"$GEN" --config "$TMP/mutate.json" | grep -Fq 'o.window({ class = "^mutate\\.OneNew$" }, { workspace = "3 silent" })'
+
+cp "$TMP/mutate.json" "$TMP/mutate-invalid-before.json"
+BAK_BEFORE="$(find "$TMP" -maxdepth 1 -name 'mutate.json.bak.*' | wc -l)"
+for BAD_PATCH in '{"workspace":0}' '{"unknown":1}' '{"name":""}'; do
+  if printf '%s\n' "$BAD_PATCH" | "$GEN" --config "$TMP/mutate.json" --update-app 1 >/dev/null 2>&1; then
+    echo "expected --update-app with invalid patch to fail: $BAD_PATCH" >&2
+    exit 1
+  fi
+done
+cmp -s "$TMP/mutate.json" "$TMP/mutate-invalid-before.json"
+test "$(find "$TMP" -maxdepth 1 -name 'mutate.json.bak.*' | wc -l)" -eq "$BAK_BEFORE"
+if printf '%s' '{"apps": [' | "$GEN" --config "$TMP/mutate.json" --update-app 1 >/dev/null 2>&1; then
+  echo "expected --update-app with malformed JSON to fail" >&2
+  exit 1
+fi
+cmp -s "$TMP/mutate.json" "$TMP/mutate-invalid-before.json"
+if printf '%s\n' '{"workspace":1}' | "$GEN" --config "$TMP/mutate.json" --update-app 99 >/dev/null 2>&1; then
+  echo "expected --update-app out of range to fail" >&2
+  exit 1
+fi
+cmp -s "$TMP/mutate.json" "$TMP/mutate-invalid-before.json"
+if printf '%s\n' '{}' | "$GEN" --config "$TMP/mutate.json" --update-app 1 --write "$TMP/mutate-never.lua" >/dev/null 2>&1; then
+  echo "expected --update-app with --write to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/mutate-never.lua"
+if printf '%s\n' '{}' | "$GEN" --config "$TMP/mutate.json" --update-app 1 --remove-app 1 >/dev/null 2>&1; then
+  echo "expected --update-app with --remove-app to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$TMP/mutate.json" --remove-app 1 --discover >/dev/null 2>&1; then
+  echo "expected --remove-app with --discover to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$TMP/mutate.json" --remove-app 1 --doctor >/dev/null 2>&1; then
+  echo "expected --remove-app with --doctor to fail" >&2
+  exit 1
+fi
+
+cat >"$TMP/mutate-profiles.json" <<'EOF'
+{
+  "notify": false,
+  "defaultProfile": "Work",
+  "profiles": [
+    { "name": "Work", "apps": [
+      { "name": "Work App", "command": ["/bin/true"], "class": "work.App", "workspace": 1 },
+      { "name": "Shared", "command": ["/bin/true"], "class": "shared.App", "workspace": 2 }
+    ]},
+    { "name": "Play", "apps": [
+      { "name": "Play App", "command": ["/bin/true"], "class": "play.App", "workspace": 3 }
+    ]}
+  ]
+}
+EOF
+printf '%s\n' '{"workspace":4}' | "$GEN" --config "$TMP/mutate-profiles.json" --profile Work --update-app 2 >/dev/null
+jq -e '.profiles[0].apps[1].workspace == 4 and .profiles[1].apps[0].workspace == 3' "$TMP/mutate-profiles.json" >/dev/null
+"$GEN" --config "$TMP/mutate-profiles.json" --profile Play --remove-app 1 >/dev/null
+jq -e '(.profiles[1].apps | length) == 0 and (.profiles[0].apps | length) == 2' "$TMP/mutate-profiles.json" >/dev/null
+if printf '%s\n' '{"workspace":5}' | "$GEN" --config "$TMP/mutate-profiles.json" --profile Nope --update-app 1 >/dev/null 2>&1; then
+  echo "expected --update-app with unknown profile to fail" >&2
+  exit 1
+fi
+
+cat >"$TMP/mutate-single.json" <<'EOF'
+{"notify": false, "apps": [{"name": "Solo", "command": ["/bin/true"], "class": "solo.App", "workspace": 1}]}
+EOF
+if "$GEN" --config "$TMP/mutate-single.json" --remove-app 1 >/dev/null 2>&1; then
+  echo "expected --remove-app of last app to fail" >&2
+  exit 1
+fi
+jq -e '(.apps | length) == 1' "$TMP/mutate-single.json" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'mutate-single.json.bak.*' | wc -l)" -eq 0
+
+grep -Fq 'function relaunchApp(name)' "$ROOT/BarWidget.qml"
+grep -Fq '"--force"' "$ROOT/BarWidget.qml"
+grep -Fq 'function refreshStatusManual()' "$ROOT/BarWidget.qml"
+grep -Fq 'function openEditApp(index)' "$ROOT/BarWidget.qml"
+grep -Fq 'function startUpdateApp()' "$ROOT/BarWidget.qml"
+grep -Fq 'function requestRemoveApp(index)' "$ROOT/BarWidget.qml"
+grep -Fq 'function confirmRemoveApp()' "$ROOT/BarWidget.qml"
+grep -Fq '"--update-app"' "$ROOT/BarWidget.qml"
+grep -Fq '"--remove-app"' "$ROOT/BarWidget.qml"
+grep -Fq 'function warningsFor(name)' "$ROOT/BarWidget.qml"
+grep -Fq 'function warningLabelFor(name)' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.action.edit' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.action.relaunch' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.action.remove' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.refresh' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.warning.missingExecutable' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.warning.unknownClass' "$ROOT/BarWidget.qml"
+grep -Fq 'mutationProcess' "$ROOT/BarWidget.qml"
+
 echo "All tests passed."

@@ -33,6 +33,34 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     how to add another catalog.
   - Final validation (2026-12-23): 25 test blocks in `tests/test-scripts.sh`,
     `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally.
+- **Improvement 8 — More actions in the popup**
+  - Per-app inline actions in the popup: edit an app's `name`, `workspace` and
+    window `class`, remove an app with a confirmation step, and force-relaunch
+    an app that is already open (bypassing open-window detection and the launch
+    grace period). All popup text stays on `Text.PlainText`.
+  - New **Refresh status** button re-queries `--status` on demand, and rows
+    show a warning when an app's executable is missing or its window class is
+    not configured.
+  - `bin/launch-setup` gains `--force` (launch the selected app(s) even when
+    open or within the grace period) and reports `executableMissing`,
+    `classKnown` and a `warnings` list (`missing_executable`, `unknown_class`)
+    in `--status` output.
+  - `bin/generate-hypr-rules` gains `--update-app INDEX` (read a JSON object
+    from stdin with any of `name`, `workspace`, `class`, `classAliases`,
+    `initialClass`, `process`, `matchTitle`, `titleAliases`, `enforceWorkspace`
+    and `enforceTimeoutSeconds`) and `--remove-app INDEX`, both resolving the
+    active/`--profile` app list, validating the full resulting config, creating
+    a timestamped backup and writing atomically.
+  - New i18n keys for actions, the inline editor, removal confirmation,
+    refresh and warnings across `en.json`, `pt-BR.json` and `es.json`.
+  - Block 26 of `tests/test-scripts.sh` covers `--force` (open and grace
+    bypass), status warnings, `--update-app`/`--remove-app` (success, backup,
+    preservation of unrelated fields, invalid patch/malformed JSON/out-of-range
+    rejection, profile targeting, removing the last app and action-flag
+    conflicts) and the new QML hooks. `README.md` documents the popup actions
+    and the new CLI flags.
+  - Final validation (2026-12-24): 26 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally.
 
 ### Changed
 
@@ -217,7 +245,7 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - [x] 5. CI with GitHub Actions
 - [x] 6. Versioning, changelog and releases
 - [x] 7. More languages
-- [ ] 8. More actions in the popup
+- [x] 8. More actions in the popup
 - [ ] 9. Config schema versioning/migration
 - [ ] 10. Troubleshooting documentation
 

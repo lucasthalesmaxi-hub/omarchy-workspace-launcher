@@ -78,6 +78,25 @@ BarWidget {
   property bool wizardSaveStderrDone: false
   property bool wizardSaveStarted: false
 
+  property bool statusRefreshing: false
+  property var appWarnings: ({})
+  property int editingAppIndex: 0
+  property string editAppName: ""
+  property string editAppWorkspace: ""
+  property string editAppClass: ""
+  property string actionError: ""
+  property int removeConfirmIndex: 0
+  property bool mutationSaving: false
+  property string mutationMode: ""
+  property int mutationIndex: 0
+  property string mutationPayload: ""
+  property string mutationStdout: ""
+  property string mutationStderr: ""
+  property int mutationExit: -1
+  property bool mutationStdoutDone: false
+  property bool mutationStderrDone: false
+  property bool mutationStarted: false
+
   readonly property string activeProfileName: {
     if (root.profiles.length === 0) return ""
     var candidates = [root.selectedProfileName, root.profileStateName, root.defaultProfileName, root.profiles[0].name]
@@ -218,7 +237,9 @@ BarWidget {
       } else if (typeof ws === "string" && ws.trim() !== "") {
         wsLabel = ws.trim().slice(0, 64)
       }
-      clean.push({ name: name, workspace: wsLabel })
+      var winClass = typeof entry["class"] === "string"
+        ? entry["class"].trim().slice(0, 120) : ""
+      clean.push({ index: i + 1, name: name, workspace: wsLabel, "class": winClass })
     }
     return clean
   }
@@ -298,6 +319,8 @@ BarWidget {
     root.rootApps = []
     root.profiles = []
     root.defaultProfileName = ""
+    root.appStatuses = ({})
+    root.appWarnings = ({})
   }
 
   function writeActiveProfile(name) {
@@ -316,6 +339,9 @@ BarWidget {
     root.selectedProfileName = profile.name
     root.profileStateName = profile.name
     root.appStatuses = ({})
+    root.appWarnings = ({})
+    root.closeEditApp()
+    root.cancelRemoveApp()
     root.writeActiveProfile(profile.name)
     root.refreshStatus()
   }
@@ -363,6 +389,177 @@ BarWidget {
     if (!root.bar) return
     root.bar.run(root.launcherCommand(["--app", String(name || "")]))
     statusRefreshTimer.restart()
+  }
+
+  function relaunchApp(name) {
+    if (!root.bar) return
+    root.bar.run(root.launcherCommand(["--app", String(name || ""), "--force"]))
+    statusRefreshTimer.restart()
+  }
+
+  function refreshStatusManual() {
+    if (!root.bar) return
+    root.refreshStatus()
+  }
+
+  function appByConfigIndex(index) {
+    var key = Number(index) || 0
+    var apps = root.parsedApps
+    for (var i = 0; i < apps.length; i++) {
+      if (apps[i].index === key) return apps[i]
+    }
+    return null
+  }
+
+  function openEditApp(index) {
+    if (root.mutationSaving) return
+    var app = root.appByConfigIndex(index)
+    if (!app) return
+    root.removeConfirmIndex = 0
+    root.editingAppIndex = app.index
+    root.editAppName = app.name
+    root.editAppWorkspace = app.workspace
+    root.editAppClass = app["class"]
+    root.actionError = ""
+  }
+
+  function closeEditApp() {
+    root.editingAppIndex = 0
+    root.editAppName = ""
+    root.editAppWorkspace = ""
+    root.editAppClass = ""
+    root.actionError = ""
+  }
+
+  function requestRemoveApp(index) {
+    if (root.mutationSaving) return
+    var app = root.appByConfigIndex(index)
+    if (!app) return
+    root.editingAppIndex = 0
+    root.removeConfirmIndex = app.index
+    root.actionError = ""
+  }
+
+  function cancelRemoveApp() {
+    root.removeConfirmIndex = 0
+    root.actionError = ""
+  }
+
+  function warningsFor(name) {
+    var key = String(name || "")
+    if (root.appWarnings && root.appWarnings[key] !== undefined) return root.appWarnings[key]
+    return []
+  }
+
+  function warningLabelFor(name) {
+    var warnings = root.warningsFor(name)
+    if (!Array.isArray(warnings) || warnings.length === 0) return ""
+    var labels = []
+    for (var i = 0; i < warnings.length; i++) {
+      if (warnings[i] === "missing_executable") labels.push(strings.t("popup.warning.missingExecutable"))
+      else if (warnings[i] === "unknown_class") labels.push(strings.t("popup.warning.unknownClass"))
+    }
+    return labels.length > 0 ? "⚠ " + labels.join(" · ") : ""
+  }
+
+  function resetMutationState() {
+    root.mutationPayload = ""
+    root.mutationStdout = ""
+    root.mutationStderr = ""
+    root.mutationExit = -1
+    root.mutationStdoutDone = false
+    root.mutationStderrDone = false
+    root.mutationStarted = false
+  }
+
+  function mutationArgs() {
+    var args = [root.generatorScript, "--config", root.configPath]
+    if (root.profiles.length > 0 && root.activeProfileName !== "") {
+      args.push("--profile")
+      args.push(root.activeProfileName)
+    }
+    if (root.mutationMode === "update") {
+      args.push("--update-app")
+      args.push(String(root.mutationIndex))
+    } else if (root.mutationMode === "remove") {
+      args.push("--remove-app")
+      args.push(String(root.mutationIndex))
+    }
+    return args
+  }
+
+  function startUpdateApp() {
+    if (root.mutationSaving) return
+    if (mutationProcess.running) return
+    var name = String(root.editAppName || "").trim()
+    if (name === "") {
+      root.actionError = strings.t("popup.errorName")
+      return
+    }
+    var wsRaw = String(root.editAppWorkspace || "").trim()
+    if (wsRaw === "") {
+      root.actionError = strings.t("popup.errorWorkspace")
+      return
+    }
+    var wsVal = /^\d+$/.test(wsRaw) ? Number(wsRaw) : wsRaw
+    var patch = { name: name, workspace: wsVal, "class": String(root.editAppClass || "").trim() }
+    var payload = JSON.stringify(patch) + "\n"
+    if (payload.length > 1048576) {
+      root.actionError = strings.t("popup.editError")
+      return
+    }
+    root.mutationSaving = true
+    root.mutationMode = "update"
+    root.mutationIndex = root.editingAppIndex
+    root.actionError = ""
+    root.resetMutationState()
+    root.mutationPayload = payload
+    mutationProcess.stdinEnabled = true
+    mutationProcess.command = root.mutationArgs()
+    mutationProcess.running = true
+  }
+
+  function confirmRemoveApp() {
+    if (root.mutationSaving) return
+    if (mutationProcess.running) return
+    root.mutationSaving = true
+    root.mutationMode = "remove"
+    root.mutationIndex = root.removeConfirmIndex
+    root.actionError = ""
+    root.resetMutationState()
+    mutationProcess.stdinEnabled = false
+    mutationProcess.command = root.mutationArgs()
+    mutationProcess.running = true
+  }
+
+  function finishMutation() {
+    if (root.mutationExit === -1 || !root.mutationStdoutDone || !root.mutationStderrDone) return
+    var code = root.mutationExit
+    var stderr = root.mutationStderr
+    var mode = root.mutationMode
+    root.resetMutationState()
+    root.mutationSaving = false
+    if (code !== 0) {
+      var detail = String(stderr || "").replace(/\s+/g, " ").trim().slice(0, 200)
+      root.actionError = strings.t(mode === "update" ? "popup.editError" : "popup.removeError")
+        + (detail !== "" ? ": " + detail : "")
+      return
+    }
+    root.editingAppIndex = 0
+    root.removeConfirmIndex = 0
+    root.editAppName = ""
+    root.editAppWorkspace = ""
+    root.editAppClass = ""
+    root.actionError = ""
+    root.appStatuses = ({})
+    root.appWarnings = ({})
+    configFile.reload()
+    configReloadTimer.restart()
+    statusRefreshTimer.restart()
+    if (root.popupOpen) {
+      root.wizardNotice = strings.t(mode === "update" ? "popup.updated" : "popup.removed")
+      noticeTimer.restart()
+    }
   }
 
   function createDefaultConfig() {
@@ -667,6 +864,7 @@ BarWidget {
       root.statusRefreshPending = true
       return
     }
+    root.statusRefreshing = true
     var cmd = [root.launcherScript, "--status"]
     if (root.configuredPath !== "") {
       cmd.push("--config")
@@ -682,6 +880,7 @@ BarWidget {
 
   function applyStatus(raw) {
     var map = {}
+    var warnings = {}
     try {
       var parsed = JSON.parse(String(raw || "[]"))
       var list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.apps) ? parsed.apps : [])
@@ -693,9 +892,19 @@ BarWidget {
         var status = typeof item.status === "string" ? item.status : ""
         if (!name || allowed.indexOf(status) === -1) continue
         map[name] = status
+        var w = []
+        if (Array.isArray(item.warnings)) {
+          for (var j = 0; j < item.warnings.length; j++) {
+            if (item.warnings[j] === "missing_executable" || item.warnings[j] === "unknown_class") {
+              w.push(item.warnings[j])
+            }
+          }
+        }
+        if (w.length > 0) warnings[name] = w
       }
     } catch (e) {}
     root.appStatuses = map
+    root.appWarnings = warnings
   }
 
   function statusFor(name) {
@@ -731,10 +940,13 @@ BarWidget {
       root.refreshStatus()
     } else {
       statusRefreshTimer.stop()
+      root.statusRefreshing = false
       root.wizardOpen = false
       root.wizardStage = "select"
       root.wizardError = ""
       root.wizardNotice = ""
+      root.closeEditApp()
+      root.cancelRemoveApp()
     }
   }
 
@@ -777,6 +989,7 @@ BarWidget {
       onStreamFinished: root.applyStatus(text)
     }
     onExited: function(code) {
+      root.statusRefreshing = false
       if (root.statusRefreshPending) {
         root.statusRefreshPending = false
         root.refreshStatus()
@@ -860,6 +1073,51 @@ BarWidget {
         root.wizardSaveStdoutDone = true
         root.wizardSaveStderrDone = true
         root.finishWizardSave()
+      }
+    }
+  }
+
+  Process {
+    id: mutationProcess
+    stdinEnabled: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.mutationStdout = text
+        root.mutationStdoutDone = true
+        root.finishMutation()
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.mutationStderr = text
+        root.mutationStderrDone = true
+        root.finishMutation()
+      }
+    }
+    onStarted: {
+      root.mutationStarted = true
+      var payload = root.mutationPayload
+      root.mutationPayload = ""
+      if (payload !== "") {
+        write(payload)
+      }
+      stdinEnabled = false
+    }
+    onExited: function(code) {
+      root.mutationExit = code
+      root.finishMutation()
+    }
+    onRunningChanged: {
+      if (!running && !root.mutationStarted && root.mutationSaving && root.mutationExit === -1) {
+        stdinEnabled = false
+        root.mutationExit = 1
+        root.mutationStdout = ""
+        root.mutationStderr = ""
+        root.mutationStdoutDone = true
+        root.mutationStderrDone = true
+        root.finishMutation()
       }
     }
   }
@@ -1052,6 +1310,243 @@ BarWidget {
           font.pixelSize: Style.font.bodySmall
         }
 
+        Column {
+          visible: root.editingAppIndex > 0 && !root.mutationSaving
+          width: parent.width
+          spacing: Style.space(6)
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: strings.t("popup.editTitle")
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
+
+          TextField {
+            id: editNameField
+            width: parent.width
+            enabled: !root.mutationSaving
+            placeholderText: strings.t("popup.editName")
+            text: root.editAppName
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            verticalPadding: Style.space(4)
+            onTextChanged: {
+              if (text !== root.editAppName) root.editAppName = text
+            }
+          }
+
+          TextField {
+            id: editWorkspaceField
+            width: parent.width
+            enabled: !root.mutationSaving
+            placeholderText: strings.t("popup.editWorkspace")
+            text: root.editAppWorkspace
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            verticalPadding: Style.space(4)
+            onTextChanged: {
+              if (text !== root.editAppWorkspace) root.editAppWorkspace = text
+            }
+          }
+
+          TextField {
+            id: editClassField
+            width: parent.width
+            enabled: !root.mutationSaving
+            placeholderText: strings.t("popup.editClass")
+            text: root.editAppClass
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            verticalPadding: Style.space(4)
+            onTextChanged: {
+              if (text !== root.editAppClass) root.editAppClass = text
+            }
+          }
+
+          Text {
+            visible: root.actionError !== ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: root.actionError
+            color: Commons.Color.urgent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            Rectangle {
+              width: (parent.width - parent.spacing) / 2
+              height: Style.space(28)
+              radius: Style.space(5)
+              color: editCancelArea.containsMouse ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent"
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: strings.t("popup.cancel")
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              MouseArea {
+                id: editCancelArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.closeEditApp()
+              }
+            }
+
+            Rectangle {
+              width: (parent.width - parent.spacing) / 2
+              height: Style.space(28)
+              radius: Style.space(5)
+              color: editSaveArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: strings.t("popup.save")
+                color: editSaveArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+
+              MouseArea {
+                id: editSaveArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.startUpdateApp()
+              }
+            }
+          }
+        }
+
+        Column {
+          visible: root.removeConfirmIndex > 0 && !root.mutationSaving
+          width: parent.width
+          spacing: Style.space(6)
+
+          Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: strings.t("popup.removeConfirm").arg(root.appByConfigIndex(root.removeConfirmIndex) ? root.appByConfigIndex(root.removeConfirmIndex).name : "")
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+          }
+
+          Text {
+            visible: root.actionError !== ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: root.actionError
+            color: Commons.Color.urgent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(6)
+
+            Rectangle {
+              width: (parent.width - parent.spacing) / 2
+              height: Style.space(28)
+              radius: Style.space(5)
+              color: removeCancelArea.containsMouse ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent"
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: strings.t("popup.cancel")
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              MouseArea {
+                id: removeCancelArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.cancelRemoveApp()
+              }
+            }
+
+            Rectangle {
+              width: (parent.width - parent.spacing) / 2
+              height: Style.space(28)
+              radius: Style.space(5)
+              color: removeConfirmArea.containsMouse ? Commons.Color.urgent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.urgent)
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: strings.t("popup.removeConfirmAction")
+                color: removeConfirmArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+
+              MouseArea {
+                id: removeConfirmArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.confirmRemoveApp()
+              }
+            }
+          }
+        }
+
+        Text {
+          visible: root.mutationSaving
+          width: parent.width
+          textFormat: Text.PlainText
+          text: strings.t("popup.saving")
+          color: Commons.Color.popups.text
+          opacity: 0.7
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
         Repeater {
           model: root.parsedApps
 
@@ -1059,68 +1554,12 @@ BarWidget {
             id: appRow
             required property var modelData
             width: normalContent.width
-            height: rowContent.implicitHeight + Style.space(8)
+            height: appRowColumn.implicitHeight + Style.space(8)
             radius: Style.space(5)
             color: appRowArea.containsMouse ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent"
 
             Behavior on color {
               ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
-            }
-
-            Row {
-              id: rowContent
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.leftMargin: Style.space(4)
-              anchors.rightMargin: Style.space(4)
-              spacing: Style.space(6)
-
-              Text {
-                width: Math.max(0, parent.width - wsBadge.implicitWidth - statusItem.implicitWidth - Style.space(18))
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: appRow.modelData.name
-                color: Commons.Color.popups.text
-                font.family: Style.font.family
-                font.pixelSize: Style.font.body
-              }
-
-              Text {
-                id: wsBadge
-                visible: appRow.modelData.workspace !== ""
-                textFormat: Text.PlainText
-                text: {
-                  return strings.t("popup.workspace").arg(root.workspaceLabel(appRow.modelData.workspace))
-                }
-                color: Commons.Color.accent
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-                font.bold: true
-              }
-
-              Row {
-                id: statusItem
-                visible: root.statusFor(appRow.modelData.name) !== ""
-                spacing: Style.space(4)
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: "●"
-                  color: root.statusColor(root.statusFor(appRow.modelData.name))
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                }
-
-                Text {
-                  textFormat: Text.PlainText
-                  text: root.statusLabel(root.statusFor(appRow.modelData.name))
-                  color: Commons.Color.popups.text
-                  opacity: 0.7
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
-                }
-              }
             }
 
             MouseArea {
@@ -1129,6 +1568,119 @@ BarWidget {
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: root.launchApp(appRow.modelData.name)
+            }
+
+            Column {
+              id: appRowColumn
+              z: 1
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(4)
+              anchors.rightMargin: Style.space(4)
+              spacing: Style.space(2)
+
+              Row {
+                id: rowContent
+                width: parent.width
+                spacing: Style.space(6)
+
+                Text {
+                  width: Math.max(Style.space(40), parent.width
+                    - (wsBadge.visible ? wsBadge.implicitWidth + Style.space(6) : 0)
+                    - (statusItem.visible ? statusItem.implicitWidth + Style.space(6) : 0)
+                    - appActions.implicitWidth)
+                  elide: Text.ElideRight
+                  textFormat: Text.PlainText
+                  text: appRow.modelData.name
+                  color: Commons.Color.popups.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                }
+
+                Text {
+                  id: wsBadge
+                  visible: appRow.modelData.workspace !== ""
+                  textFormat: Text.PlainText
+                  text: {
+                    return strings.t("popup.workspace").arg(root.workspaceLabel(appRow.modelData.workspace))
+                  }
+                  color: Commons.Color.accent
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+                }
+
+                Row {
+                  id: statusItem
+                  visible: root.statusFor(appRow.modelData.name) !== ""
+                  spacing: Style.space(4)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "●"
+                    color: root.statusColor(root.statusFor(appRow.modelData.name))
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                  }
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: root.statusLabel(root.statusFor(appRow.modelData.name))
+                    color: Commons.Color.popups.text
+                    opacity: 0.7
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                }
+
+                Row {
+                  id: appActions
+                  spacing: Style.space(2)
+
+                  PanelActionButton {
+                    iconText: "✎"
+                    size: Style.space(22)
+                    focusable: false
+                    foreground: Commons.Color.popups.text
+                    hoverColor: Commons.Color.accent
+                    tooltipText: strings.t("popup.action.edit")
+                    onClicked: root.openEditApp(appRow.modelData.index)
+                  }
+
+                  PanelActionButton {
+                    visible: root.statusFor(appRow.modelData.name) === "open"
+                    iconText: "↻"
+                    size: Style.space(22)
+                    focusable: false
+                    foreground: Commons.Color.popups.text
+                    hoverColor: Commons.Color.accent
+                    tooltipText: strings.t("popup.action.relaunch")
+                    onClicked: root.relaunchApp(appRow.modelData.name)
+                  }
+
+                  PanelActionButton {
+                    iconText: "✕"
+                    size: Style.space(22)
+                    focusable: false
+                    foreground: Commons.Color.popups.text
+                    hoverColor: Commons.Color.urgent
+                    tooltipText: strings.t("popup.action.remove")
+                    onClicked: root.requestRemoveApp(appRow.modelData.index)
+                  }
+                }
+              }
+
+              Text {
+                visible: root.warningLabelFor(appRow.modelData.name) !== ""
+                width: parent.width
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                text: root.warningLabelFor(appRow.modelData.name)
+                color: Commons.Color.urgent
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
             }
           }
         }
@@ -1223,35 +1775,82 @@ BarWidget {
           }
         }
 
-        Rectangle {
+        Row {
           visible: root.parsedApps.length > 0
           width: parent.width
-          height: Style.space(30)
-          radius: Style.space(6)
-          color: launchArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+          spacing: Style.space(6)
 
-          Behavior on color {
-            ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+          Rectangle {
+            width: (parent.width - parent.spacing) / 2
+            height: Style.space(30)
+            radius: Style.space(6)
+            color: refreshArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+            Behavior on color {
+              ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+            }
+
+            Text {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(6)
+              anchors.rightMargin: Style.space(6)
+              horizontalAlignment: Text.AlignHCenter
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              text: root.statusRefreshing ? strings.t("popup.refreshing") : strings.t("popup.refresh")
+              color: refreshArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+
+            MouseArea {
+              id: refreshArea
+              anchors.fill: parent
+              enabled: !root.statusRefreshing
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.refreshStatusManual()
+            }
           }
 
-          Text {
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: strings.t("popup.launch")
-            color: launchArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            font.bold: true
-          }
+          Rectangle {
+            width: (parent.width - parent.spacing) / 2
+            height: Style.space(30)
+            radius: Style.space(6)
+            color: launchArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
 
-          MouseArea {
-            id: launchArea
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: {
-              root.popupOpen = false
-              root.launchSetup(true)
+            Behavior on color {
+              ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+            }
+
+            Text {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(6)
+              anchors.rightMargin: Style.space(6)
+              horizontalAlignment: Text.AlignHCenter
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              text: strings.t("popup.launch")
+              color: launchArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+
+            MouseArea {
+              id: launchArea
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.popupOpen = false
+                root.launchSetup(true)
+              }
             }
           }
         }

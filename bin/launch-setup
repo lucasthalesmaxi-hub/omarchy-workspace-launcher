@@ -898,6 +898,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Print actions as JSON without launching, notifying or saving state")
     parser.add_argument("--status", action="store_true", help="Print per-app status as JSON without launching, notifying or saving state")
     parser.add_argument("--app", default=None, help="Restrict launch (or --dry-run/--status) to the app with this exact name")
+    parser.add_argument("--force", action="store_true", help="Launch the selected app(s) even when already open or within the launch grace period")
     parser.add_argument("--lang", choices=["en", "pt", "pt-BR", "es"], default=None, help="Override notification language")
     parser.add_argument("--enforce-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--worker-class", default="", help=argparse.SUPPRESS)
@@ -1017,23 +1018,32 @@ def main() -> int:
                     and bool(app["process"])
                     and is_process_running(app["process"])
                 )
+                executable_missing = not executable_exists(app["command"][0])
                 if window_open or process_running:
                     status = "open"
                 elif window_selector and open_clients is None:
                     status = "unknown"
+                elif executable_missing:
+                    status = "missing"
                 else:
                     last_launch = launches.get(app_key(app))
                     if launch_grace > 0 and last_launch is not None and 0 <= now - last_launch < launch_grace:
                         status = "launching"
-                    elif not executable_exists(app["command"][0]):
-                        status = "missing"
                     else:
                         status = "closed"
+                warnings: list[str] = []
+                if executable_missing:
+                    warnings.append("missing_executable")
+                if not class_selectors(app):
+                    warnings.append("unknown_class")
                 results.append(
                     {
                         "name": app["name"],
                         "workspace": app["workspace"],
                         "status": status,
+                        "executableMissing": executable_missing,
+                        "classKnown": bool(class_selectors(app)),
+                        "warnings": warnings,
                     }
                 )
             print(json.dumps(results, indent=2))
@@ -1074,19 +1084,19 @@ def main() -> int:
             # When a class/matchTitle is configured, the window is authoritative:
             # a running process with no matching window (e.g. minimized to tray)
             # still lets the launcher ask the app to reopen its window.
-            if window_open or process_running:
+            if not args.force and (window_open or process_running):
                 already.append(label)
                 plan.append({"name": label, "action": "skip", "reason": "already_open"})
                 continue
 
-            if window_selector and open_clients is None:
+            if not args.force and window_selector and open_clients is None:
                 unknown.append(label)
                 plan.append({"name": label, "action": "skip", "reason": "open_state_unknown"})
                 continue
 
             key = app_key(app)
             last_launch = launches.get(key)
-            if launch_grace > 0 and last_launch is not None and 0 <= now - last_launch < launch_grace:
+            if not args.force and launch_grace > 0 and last_launch is not None and 0 <= now - last_launch < launch_grace:
                 starting.append(label)
                 plan.append({"name": label, "action": "skip", "reason": "already_launching"})
                 continue

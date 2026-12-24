@@ -22,6 +22,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Visual setup wizard in the popup:** when no apps are configured, the popup's **Visual setup wizard** button scans installed apps, lets you search and select them, then reorder the selection and choose each app's workspace before saving `workspace-launcher.json` through `--init --from-json --force` (with the same automatic backup and validation as the CLI). Success and errors are shown directly in the popup.
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
+- **In-popup app management:** edit any app's **name**, **workspace** and **window class**, remove an app (with confirmation), force-relaunch an app that is already open, refresh status on demand, and see warnings when an app's **executable is missing** or its **window class is not configured** — every change is saved through the same validation, backup and atomic-write path as the CLI.
 - **Localized (`i18n/`):** ships with English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`), following Omarchy's language live with English as fallback; `bin/launch-setup --lang en|pt|pt-BR|es` overrides notification language.
 
 ## Install
@@ -251,6 +252,45 @@ When `profiles` is absent or empty, the root `apps` and `icon` are used exactly 
 - The bar popup shows compact profile chips at the top when there are 2+ profiles. Clicking a chip, middle-clicking the bar icon, or scrolling over it switches profiles, updates the icon/tooltip/apps/status immediately, and persists the choice to `$XDG_STATE_HOME/omarchy-workspace-launcher/active-profile` (fallback `~/.local/state/omarchy-workspace-launcher/active-profile`).
 - CLI: `bin/launch-setup --profile Work`, `bin/launch-setup --profile Work --status`, and `bin/launch-setup --profile Work --dry-run` select a profile explicitly; an unknown name exits with code `1`.
 - `bin/generate-hypr-rules` generates rules for all profiles and deduplicates identical rules so switching profiles in the bar never requires regenerating Hyprland rules. Use `--profile Work` to generate only one profile's rules.
+
+### Managing apps from the popup and CLI
+
+When apps are configured, each row in the popup offers inline actions:
+
+- **Edit** (`✎`) opens a small form to change the app's **name**, **workspace** and **window class**.
+- **Remove** (`✕`) asks for confirmation before deleting the app.
+- **Force relaunch** (`↻`, shown while an app is open) launches it again even if its window is already open or it is inside the launch grace period.
+- **Refresh status** re-queries the per-app status on demand.
+- Rows show a warning when an app's **executable is missing** or its **window class is not configured** (so the app cannot be matched to a window by class).
+
+Edits and removals are performed by `bin/generate-hypr-rules --update-app INDEX` / `--remove-app INDEX` against the active profile, reusing the same schema validation, timestamped backup and atomic write as every other write. When `profiles` are configured, the active profile is passed automatically.
+
+The same operations are available on the command line:
+
+```bash
+GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
+
+# Update the 1st app (name, workspace, window class) from a JSON object on stdin
+printf '%s\n' '{"name":"Chrome","workspace":2,"class":"google-chrome"}' \
+  | "$GEN" --update-app 1
+
+# Update app 2 inside a specific profile
+printf '%s\n' '{"workspace":4}' | "$GEN" --profile Work --update-app 2
+
+# Remove app 3 (from the active/default profile, or with --profile)
+"$GEN" --remove-app 3
+"$GEN" --profile Play --remove-app 1
+```
+
+`--update-app` accepts a JSON object with any of `name`, `workspace`, `class`, `classAliases`, `initialClass`, `process`, `matchTitle`, `titleAliases`, `enforceWorkspace` and `enforceTimeoutSeconds`. The whole resulting config is validated before anything is written, and an existing file is backed up first. `--update-app`/`--remove-app` use 1-based indexes into the app list, cannot be combined with other action flags, and refuse to leave a config with no valid apps.
+
+To force-relaunch an already-open app (bypassing open-window detection and the launch grace period), pass `--force` to `bin/launch-setup` together with `--app`:
+
+```bash
+~/.config/omarchy/plugins/ltm.workspace-launcher/bin/launch-setup --app "Chrome" --force
+```
+
+`bin/launch-setup --status` also reports, per app, `executableMissing`, `classKnown` and a `warnings` list (`missing_executable`, `unknown_class`) so the popup can surface the same warnings.
 
 3. Generate matching Hyprland silent workspace rules:
 

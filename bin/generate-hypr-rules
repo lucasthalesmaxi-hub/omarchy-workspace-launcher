@@ -31,6 +31,8 @@ MAX_ARGS = 32
 MAX_KEYBIND_LEN = 64
 MAX_DESKTOP_BYTES = 524_288
 MAX_DISCOVERY_APPS = 2048
+MIN_ENFORCE_TIMEOUT_SECONDS = 1.0
+MAX_ENFORCE_TIMEOUT_SECONDS = 30.0
 REGEX_META = set(r"\.^$*+?()[]{}|")
 XDG_FIELD_CODES = {"%u", "%U", "%f", "%F", "%i", "%c", "%k", "%%"}
 FIELD_CODE_RE = re.compile(r"%(?:[uUfFick%])")
@@ -1302,6 +1304,166 @@ def export_profile_config(data: dict, profile_name: str) -> dict:
     return exported
 
 
+APP_PATCH_KEYS = {
+    "name",
+    "workspace",
+    "class",
+    "classAliases",
+    "initialClass",
+    "process",
+    "matchTitle",
+    "titleAliases",
+    "enforceWorkspace",
+    "enforceTimeoutSeconds",
+}
+
+
+def resolve_editable_apps(data: dict, profile_name: str | None) -> list:
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    profiles = parse_profiles(data)
+    if profiles:
+        if profile_name is not None:
+            wanted = profile_name.strip()
+            target = next((p for p in profiles if p["name"] == wanted), None)
+            if target is None:
+                raise ValueError(f"profile not found: {comment_text(profile_name)}")
+            name = target["name"]
+        else:
+            default_name = strict_profile_name(data.get("defaultProfile"))
+            target = next((p for p in profiles if p["name"] == default_name), None) or profiles[0]
+            name = target["name"]
+        raw_profiles = data.get("profiles")
+        if not isinstance(raw_profiles, list):
+            raise ValueError("'profiles' must be a JSON array")
+        for entry in raw_profiles:
+            if isinstance(entry, dict) and strict_profile_name(entry.get("name")) == name:
+                apps_raw = entry.get("apps")
+                if not isinstance(apps_raw, list):
+                    raise ValueError("'apps' must be a JSON array")
+                return apps_raw
+        raise ValueError(f"profile not found: {name}")
+    if profile_name is not None:
+        raise ValueError(f"profile not found: {comment_text(profile_name)}")
+    apps_raw = data.get("apps")
+    if not isinstance(apps_raw, list):
+        raise ValueError("'apps' must be a JSON array")
+    return apps_raw
+
+
+def normalize_app_patch(patch: object) -> dict:
+    if not isinstance(patch, dict):
+        raise ValueError("--update-app expects a JSON object on stdin")
+    unknown = sorted(key for key in patch if key not in APP_PATCH_KEYS)
+    if unknown:
+        raise ValueError("unknown app field(s): " + ", ".join(unknown))
+    if not patch:
+        raise ValueError("--update-app patch must not be empty")
+    out: dict = {}
+    if "name" in patch:
+        value = clean_string(patch.get("name"))
+        if not value:
+            raise ValueError("'name' must be a non-empty string up to 80 characters")
+        out["name"] = value
+    if "workspace" in patch:
+        value = workspace_value(patch.get("workspace"))
+        if value is None:
+            raise ValueError("'workspace' must be a positive integer or non-empty string")
+        out["workspace"] = value
+    if "class" in patch:
+        raw = patch.get("class")
+        if raw is None or raw == "":
+            out["class"] = ""
+        else:
+            value = normalize_class_value(raw)
+            if not value:
+                raise ValueError("invalid 'class' value (empty, too long or containing control characters)")
+            out["class"] = value
+    if "initialClass" in patch:
+        raw = patch.get("initialClass")
+        if raw is None or raw == "":
+            out["initialClass"] = ""
+        else:
+            value = normalize_class_value(raw)
+            if not value:
+                raise ValueError("invalid 'initialClass' value (empty, too long or containing control characters)")
+            out["initialClass"] = value
+    if "process" in patch:
+        raw = patch.get("process")
+        if raw is None or raw == "":
+            out["process"] = ""
+        else:
+            if not isinstance(raw, str):
+                raise ValueError("'process' must be a string")
+            value = clean_string(raw)
+            if not value:
+                raise ValueError("'process' must be a non-empty string")
+            out["process"] = value
+    if "matchTitle" in patch:
+        raw = patch.get("matchTitle")
+        if raw is None or raw == "":
+            out["matchTitle"] = ""
+        else:
+            value = normalize_match_title(raw)
+            if not value:
+                raise ValueError("invalid 'matchTitle' value (empty, too long or containing control characters)")
+            out["matchTitle"] = value
+    if "classAliases" in patch:
+        raw = patch.get("classAliases")
+        if not isinstance(raw, list):
+            raise ValueError("'classAliases' must be a JSON array")
+        out["classAliases"] = normalize_class_aliases(raw)
+    if "titleAliases" in patch:
+        raw = patch.get("titleAliases")
+        if not isinstance(raw, list):
+            raise ValueError("'titleAliases' must be a JSON array")
+        out["titleAliases"] = normalize_title_aliases(raw)
+    if "enforceWorkspace" in patch:
+        if not isinstance(patch.get("enforceWorkspace"), bool):
+            raise ValueError("'enforceWorkspace' must be a boolean")
+        out["enforceWorkspace"] = patch.get("enforceWorkspace")
+    if "enforceTimeoutSeconds" in patch:
+        value = patch.get("enforceTimeoutSeconds")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("'enforceTimeoutSeconds' must be a number")
+        number = float(value)
+        if not math.isfinite(number) or number < MIN_ENFORCE_TIMEOUT_SECONDS or number > MAX_ENFORCE_TIMEOUT_SECONDS:
+            raise ValueError(
+                f"'enforceTimeoutSeconds' must be between "
+                f"{MIN_ENFORCE_TIMEOUT_SECONDS:.0f} and {MAX_ENFORCE_TIMEOUT_SECONDS:.0f}"
+            )
+        out["enforceTimeoutSeconds"] = int(number) if number.is_integer() else number
+    return out
+
+
+def mutate_update_app(config_path: Path, profile_name: str | None, index: int, patch: object) -> None:
+    data = load_json_config_file(config_path)
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    apps = resolve_editable_apps(data, profile_name)
+    if index < 1 or index > len(apps):
+        raise ValueError(f"app index out of range: {index} (1-{len(apps)})")
+    entry = apps[index - 1]
+    if not isinstance(entry, dict):
+        raise ValueError(f"app #{index} is not an object")
+    for key, value in normalize_app_patch(patch).items():
+        entry[key] = value
+    validate_full_config(data)
+    write_config_destination(config_path, data, True)
+
+
+def mutate_remove_app(config_path: Path, profile_name: str | None, index: int) -> None:
+    data = load_json_config_file(config_path)
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    apps = resolve_editable_apps(data, profile_name)
+    if index < 1 or index > len(apps):
+        raise ValueError(f"app index out of range: {index} (1-{len(apps)})")
+    del apps[index - 1]
+    validate_full_config(data)
+    write_config_destination(config_path, data, True)
+
+
 def doctor_check_bin_permissions(checks: list[dict]) -> None:
     bin_dir = Path(__file__).resolve().parent
     if not bin_dir.is_dir():
@@ -1543,6 +1705,20 @@ def main() -> int:
         help="Print --config JSON to stdout; with PROFILE, export that profile as a standalone config",
     )
     parser.add_argument(
+        "--update-app",
+        type=int,
+        default=None,
+        metavar="INDEX",
+        help="With --config [--profile NAME]: update the 1-based app entry INDEX from a JSON object on stdin (timestamped backup + atomic write)",
+    )
+    parser.add_argument(
+        "--remove-app",
+        type=int,
+        default=None,
+        metavar="INDEX",
+        help="With --config [--profile NAME]: remove the 1-based app entry INDEX (timestamped backup + atomic write)",
+    )
+    parser.add_argument(
         "--preview",
         "--dry-run",
         dest="preview",
@@ -1564,6 +1740,35 @@ def main() -> int:
     try:
         if args.json and not args.doctor:
             raise ValueError("--json requires --doctor/--validate")
+        if args.update_app is not None or args.remove_app is not None:
+            if args.update_app is not None and args.remove_app is not None:
+                raise ValueError("--update-app and --remove-app cannot be combined")
+            conflicting = (
+                args.init is not None
+                or args.from_json
+                or args.apps is not None
+                or args.discover is not None
+                or args.running
+                or args.write is not None
+                or args.bind is not None
+                or args.force
+                or args.template is not None
+                or args.import_path is not None
+                or args.export is not None
+                or args.preview
+                or args.doctor
+            )
+            if conflicting:
+                raise ValueError("--update-app/--remove-app cannot be combined with other action flags")
+            index = args.update_app if args.update_app is not None else args.remove_app
+            if args.update_app is not None:
+                raw = sys.stdin.read(MAX_CONFIG_BYTES + 1)
+                if len(raw) > MAX_CONFIG_BYTES:
+                    raise ValueError("update input is too large")
+                mutate_update_app(args.config.expanduser(), args.profile, index, json.loads(raw))
+            else:
+                mutate_remove_app(args.config.expanduser(), args.profile, index)
+            return 0
         if args.doctor:
             conflicting = (
                 args.init is not None
@@ -1579,6 +1784,8 @@ def main() -> int:
                 or args.import_path is not None
                 or args.export is not None
                 or args.preview
+                or args.update_app is not None
+                or args.remove_app is not None
             )
             if conflicting:
                 raise ValueError("--doctor/--validate cannot be combined with other action flags")
