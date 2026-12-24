@@ -5,6 +5,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "ServiceLink.js" as ServiceLink
 
 BarWidget {
   id: root
@@ -127,7 +128,26 @@ BarWidget {
   property bool wizardSaveStderrDone: false
   property bool wizardSaveStarted: false
 
+  property var svc: null
+  property int serviceResolveTries: 0
+  property var serviceListener: null
   property bool statusRefreshing: false
+  readonly property bool statusBusy: root.svc ? root.svc.refreshing === true : root.statusRefreshing
+  readonly property var statusArgsList: {
+    var args = []
+    if (root.configuredPath !== "") {
+      args.push("--config")
+      args.push(root.configuredPath)
+    }
+    if (root.profiles.length > 0 && root.activeProfileName !== "") {
+      args.push("--profile")
+      args.push(root.activeProfileName)
+    }
+    var overrides = root.settingOverrideArgs()
+    for (var i = 0; i < overrides.length; i++) args.push(overrides[i])
+    return args
+  }
+  onStatusArgsListChanged: root.pushServiceConfig()
   property var appWarnings: ({})
   property int editingAppIndex: 0
   property string editAppName: ""
@@ -451,6 +471,54 @@ BarWidget {
     return cmd
   }
 
+  function resolveService() {
+    if (!root.svc && root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function") {
+      var found = root.bar.shell.serviceFor(root.moduleName)
+      if (found) root.svc = found
+    }
+    if (!root.svc) {
+      var linked = ServiceLink.current()
+      if (linked) root.svc = linked
+    }
+  }
+
+  function applyLinkedService(service) {
+    if (service) root.svc = service
+    else if (root.svc) root.svc = null
+  }
+
+  function pushServiceConfig() {
+    if (!root.svc || typeof root.svc.configure !== "function") return
+    root.svc.configure(root.statusArgsList)
+  }
+
+  onSvcChanged: {
+    if (root.svc) {
+      root.pushServiceConfig()
+      if (typeof root.svc.refreshIfStale === "function") root.svc.refreshIfStale(1500)
+    } else {
+      root.statusRefreshing = false
+      root.statusRefreshPending = false
+    }
+  }
+
+  onBarChanged: {
+    root.resolveService()
+    root.pushServiceConfig()
+  }
+
+  Component.onCompleted: {
+    root.resolveService()
+    root.serviceListener = function(service) { root.applyLinkedService(service) }
+    ServiceLink.subscribe(root.serviceListener)
+    root.resolveService()
+    root.pushServiceConfig()
+  }
+
+  Component.onDestruction: {
+    if (root.serviceListener) ServiceLink.unsubscribe(root.serviceListener)
+  }
+
   function launchSetup(fromPopup) {
     if (!root.bar) return
     root.bar.run(root.launcherCommand([]))
@@ -519,7 +587,8 @@ BarWidget {
 
   function warningsFor(name) {
     var key = String(name || "")
-    if (root.appWarnings && root.appWarnings[key] !== undefined) return root.appWarnings[key]
+    var map = root.svc ? root.svc.warnings : root.appWarnings
+    if (map && map[key] !== undefined) return map[key]
     return []
   }
 
@@ -931,6 +1000,11 @@ BarWidget {
   }
 
   function refreshStatus() {
+    if (root.svc && typeof root.svc.refresh === "function") {
+      root.pushServiceConfig()
+      if (!root.svc.refreshing) root.svc.refresh()
+      return
+    }
     if (!root.launcherScript) return
     if (statusProcess.running) {
       root.statusRefreshPending = true
@@ -938,18 +1012,18 @@ BarWidget {
     }
     root.statusRefreshing = true
     var cmd = [root.launcherScript, "--status"]
-    if (root.configuredPath !== "") {
-      cmd.push("--config")
-      cmd.push(root.configuredPath)
-    }
-    if (root.profiles.length > 0 && root.activeProfileName !== "") {
-      cmd.push("--profile")
-      cmd.push(root.activeProfileName)
-    }
-    var overrides = root.settingOverrideArgs()
-    for (var k = 0; k < overrides.length; k++) cmd.push(overrides[k])
+    for (var k = 0; k < root.statusArgsList.length; k++) cmd.push(root.statusArgsList[k])
     statusProcess.command = cmd
     statusProcess.running = true
+  }
+
+  function refreshStatusIfStale(maxAgeMs) {
+    if (root.svc && typeof root.svc.refreshIfStale === "function") {
+      root.pushServiceConfig()
+      root.svc.refreshIfStale(maxAgeMs)
+      return
+    }
+    root.refreshStatus()
   }
 
   function applyStatus(raw) {
@@ -983,8 +1057,9 @@ BarWidget {
 
   function statusFor(name) {
     var key = String(name || "")
-    if (root.appStatuses && root.appStatuses[key] !== undefined) {
-      return String(root.appStatuses[key])
+    var map = root.svc ? root.svc.statuses : root.appStatuses
+    if (map && map[key] !== undefined) {
+      return String(map[key])
     }
     return ""
   }
@@ -1011,7 +1086,7 @@ BarWidget {
 
   onPopupOpenChanged: {
     if (root.popupOpen) {
-      root.refreshStatus()
+      root.refreshStatusIfStale(2000)
     } else {
       statusRefreshTimer.stop()
       root.statusRefreshing = false
@@ -1218,6 +1293,17 @@ BarWidget {
     interval: 500
     repeat: false
     onTriggered: root.refreshStatus()
+  }
+
+  Timer {
+    id: serviceResolveTimer
+    interval: 250
+    repeat: true
+    running: root.svc === null && root.serviceResolveTries < 20
+    onTriggered: {
+      root.resolveService()
+      if (!root.svc) root.serviceResolveTries += 1
+    }
   }
 
   Timer {
@@ -1875,7 +1961,7 @@ BarWidget {
               horizontalAlignment: Text.AlignHCenter
               elide: Text.ElideRight
               textFormat: Text.PlainText
-              text: root.statusRefreshing ? strings.t("popup.refreshing") : strings.t("popup.refresh")
+              text: root.statusBusy ? strings.t("popup.refreshing") : strings.t("popup.refresh")
               color: refreshArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
               font.family: Style.font.family
               font.pixelSize: Style.font.bodySmall
@@ -1885,7 +1971,7 @@ BarWidget {
             MouseArea {
               id: refreshArea
               anchors.fill: parent
-              enabled: !root.statusRefreshing
+              enabled: !root.statusBusy
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
               onClicked: root.refreshStatusManual()

@@ -1848,4 +1848,80 @@ grep -Fq -- '--no-notify' "$ROOT/README.md"
 grep -Fq -- '--launch-grace' "$ROOT/README.md"
 grep -Fq -- '--apps-json' "$ROOT/README.md"
 
+echo "30) Test background status service and widget fallback"
+jq -e '(.kinds | index("bar-widget")) != null and (.kinds | index("service")) != null' "$ROOT/manifest.json" >/dev/null
+jq -e '.entryPoints.barWidget == "BarWidget.qml" and .entryPoints.service == "Service.qml"' "$ROOT/manifest.json" >/dev/null
+jq -e '.keepLoaded == true' "$ROOT/manifest.json" >/dev/null
+test -f "$ROOT/Service.qml"
+test -f "$ROOT/ServiceLink.js"
+grep -Fq '.pragma library' "$ROOT/ServiceLink.js"
+for SERVICE_LINK_FN in current register unregister subscribe unsubscribe notify; do
+  grep -Fq "function $SERVICE_LINK_FN(" "$ROOT/ServiceLink.js"
+done
+grep -Fq 'ServiceLink.register(root)' "$ROOT/Service.qml"
+grep -Fq 'ServiceLink.unregister(root)' "$ROOT/Service.qml"
+grep -Fq 'property var shell: null' "$ROOT/Service.qml"
+grep -Fq '/bin/launch-setup' "$ROOT/Service.qml"
+grep -Fq '"--status"' "$ROOT/Service.qml"
+grep -Fq 'StdioCollector' "$ROOT/Service.qml"
+grep -Fq 'function configure(args)' "$ROOT/Service.qml"
+grep -Fq 'function statusCommand()' "$ROOT/Service.qml"
+grep -Fq 'function refresh()' "$ROOT/Service.qml"
+grep -Fq 'function refreshIfStale(maxAgeMs)' "$ROOT/Service.qml"
+grep -Fq 'function applyStatus(raw)' "$ROOT/Service.qml"
+grep -Fq 'id: pollTimer' "$ROOT/Service.qml"
+grep -Fq 'running: root.configured' "$ROOT/Service.qml"
+grep -Fq 'refreshIntervalMs' "$ROOT/Service.qml"
+grep -Fq 'property var statuses: ({})' "$ROOT/Service.qml"
+grep -Fq 'property var warnings: ({})' "$ROOT/Service.qml"
+grep -Fq 'readonly property int totalCount' "$ROOT/Service.qml"
+grep -Fq 'readonly property int openCount' "$ROOT/Service.qml"
+grep -Fq 'readonly property int launchingCount' "$ROOT/Service.qml"
+grep -Fq 'readonly property int missingCount' "$ROOT/Service.qml"
+grep -Fq 'readonly property bool hasProblems' "$ROOT/Service.qml"
+grep -Fq 'root.failStatus' "$ROOT/Service.qml"
+grep -Fq 'root.refreshPending' "$ROOT/Service.qml"
+grep -Fq 'ServiceLink.js' "$ROOT/BarWidget.qml"
+grep -Fq 'property var svc: null' "$ROOT/BarWidget.qml"
+grep -Fq 'serviceFor(root.moduleName)' "$ROOT/BarWidget.qml"
+grep -Fq 'ServiceLink.current()' "$ROOT/BarWidget.qml"
+grep -Fq 'ServiceLink.subscribe' "$ROOT/BarWidget.qml"
+grep -Fq 'function resolveService()' "$ROOT/BarWidget.qml"
+grep -Fq 'function pushServiceConfig()' "$ROOT/BarWidget.qml"
+grep -Fq 'function refreshStatusIfStale(maxAgeMs)' "$ROOT/BarWidget.qml"
+grep -Fq 'root.svc.statuses' "$ROOT/BarWidget.qml"
+grep -Fq 'root.svc.warnings' "$ROOT/BarWidget.qml"
+grep -Fq 'root.statusBusy' "$ROOT/BarWidget.qml"
+grep -Fq 'root.svc.refreshing' "$ROOT/BarWidget.qml"
+grep -Fq 'id: statusProcess' "$ROOT/BarWidget.qml"
+grep -Fq 'root.applyStatus(text)' "$ROOT/BarWidget.qml"
+grep -Fq 'id: serviceResolveTimer' "$ROOT/BarWidget.qml"
+grep -Fq 'refreshStatusIfStale(2000)' "$ROOT/BarWidget.qml"
+grep -Fq 'Service.qml' "$ROOT/.github/workflows/validate.yml"
+grep -Fq 'Service.qml' "$ROOT/README.md"
+grep -Fq 'keepLoaded' "$ROOT/README.md"
+grep -Fq 'Future 2' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 2. Background service' "$ROOT/CHANGELOG.md"
+
+cat >"$TMP/service-status.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    { "name": "Svc Open", "command": ["/bin/true"], "class": "svc.Open", "workspace": 1 },
+    { "name": "Svc Missing", "command": ["/nonexistent/svc-missing"], "class": "svc.Missing", "workspace": 2 },
+    { "name": "Svc Unknown", "command": ["/bin/true"], "workspace": 3 }
+  ]
+}
+EOF
+SVC_STATUS="$(MOCK_CLIENTS='[{"class":"svc.Open"}]' "$LAUNCH" --config "$TMP/service-status.json" --status --lang en)"
+jq -e 'type == "array" and length == 3' <<<"$SVC_STATUS" >/dev/null
+jq -e '.[] | select(.name == "Svc Open") | .status == "open" and .workspace == "1"' <<<"$SVC_STATUS" >/dev/null
+jq -e '.[] | select(.name == "Svc Missing") | .status == "missing" and ((.warnings | index("missing_executable")) != null)' <<<"$SVC_STATUS" >/dev/null
+jq -e '.[] | select(.name == "Svc Unknown") | .status == "closed" and ((.warnings | index("unknown_class")) != null)' <<<"$SVC_STATUS" >/dev/null
+if SVC_ERR="$("$LAUNCH" --config "$TMP/service-missing-config.json" --status --lang en 2>/dev/null)"; then
+  echo "expected missing config --status to fail" >&2
+  exit 1
+fi
+jq -e '.error == "no_config"' <<<"$SVC_ERR" >/dev/null
+
 echo "All tests passed."

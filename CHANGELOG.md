@@ -122,6 +122,42 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     rejection).
   - Final validation (2026-12-24): 29 test blocks in `tests/test-scripts.sh`,
     `omarchy plugin validate .` and `qmllint` passed locally.
+- **Future 2 — Background status service (`kind: service` + `keepLoaded`)**
+  - New `Service.qml` registered as the `service` entry point in
+    `manifest.json` alongside `bar-widget`, with `keepLoaded: true` so one
+    service instance survives plugin hot reloads and is shared by every
+    monitor/bar widget.
+  - The service polls `bin/launch-setup --status` every 10 seconds
+    (`refreshIntervalMs`), runs at most one status process at a time, validates
+    and bounds the JSON output (size, entry count, allowed statuses and warning
+    codes) and keeps live state in memory: `statuses`, `warnings`, `items`,
+    `lastError`, `hasLoaded`, `lastUpdatedAt`, `refreshing` plus counters
+    (`totalCount`, `openCount`, `launchingCount`, `missingCount`,
+    `warningItemCount`, `hasProblems`) intended for the live bar badge.
+  - New `ServiceLink.js` (`.pragma library`) lets widgets find the service
+    through `bar.shell.serviceFor(moduleName)` or the shared link used by
+    replacement bars, and reacts when the service loads, reloads or goes away.
+    Widgets push their resolved arguments (`configPath`, active profile and
+    manifest setting overrides) through `configure(args)`; changed arguments
+    reset the state and refresh.
+  - `BarWidget.qml` reads statuses/warnings from the shared service when
+    available, requests immediate refresh after launches/relaunches, inline
+    edits/removals and wizard saves, refreshes on popup open only when the
+    snapshot is older than 2 seconds (`refreshStatusIfStale(2000)`), uses the
+    shared refreshing state on the refresh button, and keeps the previous
+    on-demand `statusProcess` as fallback for minimal shells without service
+    support.
+  - CI `qmllint` validation and the README validation commands now lint both
+    `BarWidget.qml` and `Service.qml`; README documents the service lifecycle,
+    polling, sanitized state counters and fallback behavior.
+  - Block 30 of `tests/test-scripts.sh` validates the manifest service /
+    `keepLoaded` contract, `Service.qml` / `ServiceLink.js` / `BarWidget.qml`
+    hooks, the status JSON shape consumed by the service and the fallback
+    markers.
+  - Final validation (2026-12-24): 30 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` on both QML files, `omarchy agent
+    look plugin .`, and an offscreen Quickshell harness loading `Service.qml`
+    and exercising `configure()` / live status / error states passed locally.
 
 ### Changed
 
@@ -313,7 +349,7 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 ## Future progress (`Futuro!.txt`)
 
 - [x] 1. Declarative settings in the manifest (defaults + schema)
-- [ ] 2. Background service (`kind: service` + `keepLoaded`)
+- [x] 2. Background service (`kind: service` + `keepLoaded`)
 - [ ] 3. Live badge/indicator on the bar icon
 - [ ] 4. Searchable popup with keyboard navigation
 - [ ] 5. Shell/menu integration and full settings window

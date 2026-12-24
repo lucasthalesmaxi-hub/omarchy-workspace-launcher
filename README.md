@@ -22,6 +22,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Visual setup wizard in the popup:** when no apps are configured, the popup's **Visual setup wizard** button scans installed apps, lets you search and select them, then reorder the selection and choose each app's workspace before saving `workspace-launcher.json` through `--init --from-json --force` (with the same automatic backup and validation as the CLI). Success and errors are shown directly in the popup.
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
 - **Declarative widget settings:** `manifest.json` exposes `barWidget.defaults` and `barWidget.schema` for `configPath`, `icon`, `tooltip`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile` and advanced JSON `apps`, readable and writable with `omarchy bar set ltm.workspace-launcher ...` and available to Omarchy's settings UI. Explicit widget settings override `workspace-launcher.json`; unset fields keep using the config file.
+- **Live status service (`Service.qml`):** a single `kind: service` instance with `keepLoaded: true` is shared by every monitor/bar widget. It polls `bin/launch-setup --status` every 10 seconds and keeps sanitized per-app statuses, warnings and counters in memory, refreshing immediately after launches, app edits/removals, on popup open when stale and on manual refresh. A widget falls back to its original on-demand status process if the shell cannot provide the service.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
 - **In-popup app management:** edit any app's **name**, **workspace** and **window class**, remove an app (with confirmation), force-relaunch an app that is already open, refresh status on demand, and see warnings when an app's **executable is missing** or its **window class is not configured** — every change is saved through the same validation, backup and atomic-write path as the CLI.
 - **Localized (`i18n/`):** ships with English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`), following Omarchy's language live with English as fallback; `bin/launch-setup --lang en|pt|pt-BR|es` overrides notification language.
@@ -365,6 +366,46 @@ which can also be used manually for one run:
 `--bind` only affects the automatic Hyprland rules sync for the default config
 path (the same sync `launch-setup` already performs on launch).
 
+### Background status service (`Service.qml`)
+
+The plugin declares both `bar-widget` and `service` kinds in `manifest.json`;
+`entryPoints.service` points to `Service.qml` and `keepLoaded: true` keeps the
+service instance alive across plugin hot reloads. Omarchy's shell creates one
+service per shell (shared by all monitors/bar widgets), and the widgets find it
+through `bar.shell.serviceFor("ltm.workspace-launcher")` or the shared
+`ServiceLink.js` fallback used by replacement/custom bars.
+
+What the service does:
+
+- Widgets push their resolved status arguments (`configPath` / `--config`,
+  active profile and manifest setting overrides) with `configure(args)`. When
+  the arguments change, the service clears the old state and refreshes.
+- It runs `bin/launch-setup --status` at most once at a time, validates and
+  bounds the JSON output (max 256 KiB, up to 64 entries, allowed statuses and
+  warning codes only) and keeps in memory: `statuses` (name → status),
+  `warnings` (name → warning list), `items` (name, status, workspace, warnings),
+  `lastError`, `hasLoaded`, `lastUpdatedAt`, `refreshing` and counters such as
+  `totalCount`, `openCount`, `launchingCount`, `missingCount`,
+  `warningItemCount` and `hasProblems`.
+- It polls every 10 seconds (`refreshIntervalMs`) while configured, and the
+  widget requests an immediate refresh after launches/relaunches, after inline
+  edits/removals or wizard saves, on popup open when the snapshot is older than
+  2 seconds, and from the **Refresh status** button. `refreshIfStale(maxAgeMs)`
+  avoids redundant runs; `refresh()` forces one.
+- If a shell or replacement bar does not provide the service (or it fails to
+  load), `BarWidget.qml` keeps its original on-demand `statusProcess` as
+  fallback, so no existing installation breaks. When the service registers
+  later, `ServiceLink.js` notifies the widgets and they switch to the shared
+  live state automatically.
+
+Example: with the popup open, statuses update in place as windows open/close
+instead of staying frozen until the next click; the CLI output used by the
+service is the same tested `--status` JSON:
+
+```bash
+~/.config/omarchy/plugins/ltm.workspace-launcher/bin/launch-setup --status
+```
+
 ### Diagnostics (`--doctor` / `--validate`)
 
 Run a read-only diagnosis of the installation and configuration:
@@ -434,6 +475,7 @@ an error.
 ```bash
 omarchy plugin validate .
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" BarWidget.qml
+qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Service.qml
 ./tests/test-scripts.sh
 ```
 

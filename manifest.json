@@ -7,11 +7,14 @@
   "license": "MIT",
   "description": "Launch a configurable list of apps idempotently into silent Hyprland workspaces from the Omarchy bar",
   "kinds": [
-    "bar-widget"
+    "bar-widget",
+    "service"
   ],
   "entryPoints": {
-    "barWidget": "BarWidget.qml"
+    "barWidget": "BarWidget.qml",
+    "service": "Service.qml"
   },
+  "keepLoaded": true,
   "barWidget": {
     "displayName": "Workspace Launcher",
     "description": "Launch configured apps into silent workspaces on demand",
