@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
@@ -128,6 +129,9 @@ BarWidget {
   property string wizardQuery: ""
   property string wizardError: ""
   property string wizardNotice: ""
+  property string popupQuery: ""
+  property int popupSelectedIndex: 0
+  property int lastWizardRequest: 0
   property var wizardCatalog: []
   property var wizardSelection: []
   property bool wizardDiscoverPending: false
@@ -256,6 +260,33 @@ BarWidget {
     }
     return out
   }
+
+  readonly property var popupFilteredApps: {
+    var apps = root.parsedApps
+    if (!Array.isArray(apps)) return []
+    var query = String(root.popupQuery || "").trim().toLowerCase()
+    var terms = query !== "" ? query.split(/\s+/) : []
+    var out = []
+    for (var i = 0; i < apps.length; i++) {
+      var app = apps[i]
+      if (!app) continue
+      if (terms.length > 0) {
+        var haystack = (String(app.name || "") + " " + String(app.workspace || "") + " " + String(app["class"] || "")).toLowerCase()
+        var matches = true
+        for (var t = 0; t < terms.length; t++) {
+          if (haystack.indexOf(terms[t]) === -1) {
+            matches = false
+            break
+          }
+        }
+        if (!matches) continue
+      }
+      out.push(app)
+    }
+    return out
+  }
+  onPopupFilteredAppsChanged: root.clampPopupSelection()
+  onPopupQueryChanged: root.popupSelectedIndex = root.popupFilteredApps.length > 0 ? 0 : -1
 
   readonly property string iconGlyph: {
     var overrideIcon = root.sanitizeIcon(root.setting("icon", "") || "")
@@ -523,6 +554,78 @@ BarWidget {
     return cmd
   }
 
+  function clampPopupSelection() {
+    var count = root.popupFilteredApps.length
+    if (count === 0) {
+      root.popupSelectedIndex = -1
+    } else if (root.popupSelectedIndex < 0 || root.popupSelectedIndex >= count) {
+      root.popupSelectedIndex = 0
+    }
+  }
+
+  function movePopupSelection(delta) {
+    var count = root.popupFilteredApps.length
+    if (count === 0) {
+      root.popupSelectedIndex = -1
+      return
+    }
+    var current = root.popupSelectedIndex
+    if (current < 0 || current >= count) current = 0
+    else current = ((current + Number(delta || 0)) % count + count) % count
+    root.popupSelectedIndex = current
+  }
+
+  function launchSelectedPopupApp() {
+    var apps = root.popupFilteredApps
+    if (apps.length === 0) return
+    var idx = root.popupSelectedIndex
+    if (idx < 0 || idx >= apps.length) idx = 0
+    var app = apps[idx]
+    if (!app) return
+    root.popupOpen = false
+    root.launchApp(app.name)
+  }
+
+  function launchPopupShortcut(position) {
+    var apps = root.popupFilteredApps
+    var idx = Number(position) - 1
+    if (idx < 0 || idx >= apps.length) return
+    var app = apps[idx]
+    if (!app) return
+    root.popupOpen = false
+    root.launchApp(app.name)
+  }
+
+  function focusPopupSearch() {
+    if (typeof popupSearchField !== "undefined" && popupSearchField && popupSearchField.visible) {
+      popupSearchField.forceActiveFocus()
+    } else if (typeof popupKeys !== "undefined" && popupKeys) {
+      popupKeys.forceActiveFocus()
+    }
+  }
+
+  function widgetIsFocusedScreen() {
+    var win = root.QsWindow.window
+    var screen = win ? win.screen : null
+    var monitor = Hyprland.focusedMonitor
+    if (!screen || !monitor) return true
+    return String(screen.name) === String(monitor.name)
+  }
+
+  function openWizardFromRequest() {
+    if (!root.bar || !root.widgetIsFocusedScreen()) return
+    root.popupOpen = true
+    root.openWizard()
+  }
+
+  function openSettingsPanel() {
+    root.popupOpen = false
+    if (root.bar && root.bar.shell && typeof root.bar.shell.summon === "function") {
+      if (root.bar.shell.summon(root.moduleName, "{}")) return
+    }
+    Quickshell.execDetached(["omarchy-shell", "shell", "summon", root.moduleName, "{}"])
+  }
+
   function resolveService() {
     if (!root.svc && root.bar && root.bar.shell && typeof root.bar.shell.serviceFor === "function") {
       var found = root.bar.shell.serviceFor(root.moduleName)
@@ -546,11 +649,23 @@ BarWidget {
 
   onSvcChanged: {
     if (root.svc) {
+      root.lastWizardRequest = Number(root.svc.wizardRequestSerial) || 0
       root.pushServiceConfig()
       if (typeof root.svc.refreshIfStale === "function") root.svc.refreshIfStale(1500)
     } else {
       root.statusRefreshing = false
       root.statusRefreshPending = false
+    }
+  }
+
+  Connections {
+    target: root.svc
+    function onWizardRequestSerialChanged() {
+      if (!root.svc) return
+      var serial = Number(root.svc.wizardRequestSerial) || 0
+      if (serial === root.lastWizardRequest) return
+      root.lastWizardRequest = serial
+      root.openWizardFromRequest()
     }
   }
 
@@ -891,6 +1006,11 @@ BarWidget {
       return
     }
     root.wizardCatalog = parsed
+    Qt.callLater(function() {
+      if (root.wizardOpen && root.wizardStage === "select" && typeof wizardSearchField !== "undefined" && wizardSearchField && wizardSearchField.visible) {
+        wizardSearchField.forceActiveFocus()
+      }
+    })
   }
 
   function openWizard() {
@@ -1208,7 +1328,14 @@ BarWidget {
 
   onPopupOpenChanged: {
     if (root.popupOpen) {
+      root.popupQuery = ""
+      root.popupSelectedIndex = root.parsedApps.length > 0 ? 0 : -1
       root.refreshStatusIfStale(2000)
+      Qt.callLater(function() {
+        if (!root.popupOpen) return
+        if (!root.wizardOpen) root.focusPopupSearch()
+        else if (popupKeys) popupKeys.forceActiveFocus()
+      })
     } else {
       statusRefreshTimer.stop()
       root.statusRefreshing = false
@@ -1216,6 +1343,8 @@ BarWidget {
       root.wizardStage = "select"
       root.wizardError = ""
       root.wizardNotice = ""
+      root.popupQuery = ""
+      root.popupSelectedIndex = 0
       root.closeEditApp()
       root.cancelRemoveApp()
     }
@@ -1517,19 +1646,66 @@ BarWidget {
     color: root.alertActive ? root.urgentColor : Commons.Color.accent
   }
 
-  PopupCard {
+  KeyboardPanel {
     id: popup
     anchorItem: root
     bar: root.bar
     owner: root
     open: root.popupOpen
+    focusTarget: (root.wizardOpen || root.editingAppIndex > 0 || root.removeConfirmIndex > 0
+      || root.mutationSaving || !popupSearchField.visible) ? popupKeys : popupSearchField
     contentWidth: popup.fittedContentWidth(root.wizardOpen ? Style.space(340) : Style.space(280))
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
-    Column {
-      id: column
-      width: parent.width
-      spacing: Style.space(8)
+    Item {
+      id: popupKeys
+      anchors.fill: parent
+      focus: true
+      Keys.priority: Keys.BeforeItem
+      Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Escape) {
+          if (root.wizardOpen) root.closeWizard()
+          else if (root.editingAppIndex > 0 && !root.mutationSaving) root.closeEditApp()
+          else if (root.removeConfirmIndex > 0 && !root.mutationSaving) root.cancelRemoveApp()
+          else root.close()
+          event.accepted = true
+          return
+        }
+        if (root.wizardOpen || root.editingAppIndex > 0 || root.removeConfirmIndex > 0 || root.mutationSaving) return
+        if (event.key === Qt.Key_Down) {
+          root.movePopupSelection(1)
+          event.accepted = true
+          return
+        }
+        if (event.key === Qt.Key_Up) {
+          root.movePopupSelection(-1)
+          event.accepted = true
+          return
+        }
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+          root.launchSelectedPopupApp()
+          event.accepted = true
+          return
+        }
+        if (event.text && /^[1-9]$/.test(event.text)
+            && !(event.modifiers & Qt.ControlModifier)
+            && !(event.modifiers & Qt.AltModifier)
+            && !(event.modifiers & Qt.MetaModifier)) {
+          root.launchPopupShortcut(parseInt(event.text, 10))
+          event.accepted = true
+          return
+        }
+        if (event.text === "/" && !(popupSearchField && popupSearchField.activeFocus)) {
+          root.focusPopupSearch()
+          event.accepted = true
+          return
+        }
+      }
+
+      Column {
+        id: column
+        width: parent.width
+        spacing: Style.space(8)
 
       Text {
         textFormat: Text.PlainText
@@ -1616,6 +1792,35 @@ BarWidget {
           }
         }
 
+        TextField {
+          id: popupSearchField
+          visible: root.parsedApps.length > 0 && root.editingAppIndex === 0 && root.removeConfirmIndex === 0
+          width: parent.width
+          enabled: !root.mutationSaving && !root.wizardOpen
+          placeholderText: strings.t("popup.searchPlaceholder")
+          text: root.popupQuery
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          verticalPadding: Style.space(4)
+          onTextChanged: {
+            if (text !== root.popupQuery) root.popupQuery = text
+          }
+        }
+
+        Text {
+          visible: root.parsedApps.length > 0 && root.popupFilteredApps.length > 0
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: strings.t("popup.keyboardHint")
+          color: Commons.Color.popups.text
+          opacity: 0.55
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+
         Text {
           width: parent.width
           wrapMode: Text.WordWrap
@@ -1625,6 +1830,18 @@ BarWidget {
           opacity: 0.8
           font.family: Style.font.family
           font.pixelSize: Style.font.body
+        }
+
+        Text {
+          visible: root.parsedApps.length > 0 && root.popupFilteredApps.length === 0
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: strings.t("popup.noMatches")
+          color: Commons.Color.popups.text
+          opacity: 0.7
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
         }
 
         Text {
@@ -1877,15 +2094,19 @@ BarWidget {
         }
 
         Repeater {
-          model: root.parsedApps
+          model: root.popupFilteredApps
 
           Rectangle {
             id: appRow
             required property var modelData
+            required property int index
+            readonly property bool selected: appRow.index === root.popupSelectedIndex
             width: normalContent.width
             height: appRowColumn.implicitHeight + Style.space(8)
             radius: Style.space(5)
-            color: appRowArea.containsMouse ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent"
+            color: appRow.selected
+              ? Style.selectedFillFor(Commons.Color.popups.text, Commons.Color.accent)
+              : (appRowArea.containsMouse ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent")
 
             Behavior on color {
               ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
@@ -1896,7 +2117,10 @@ BarWidget {
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: root.launchApp(appRow.modelData.name)
+              onClicked: {
+                root.popupSelectedIndex = appRow.index
+                root.launchApp(appRow.modelData.name)
+              }
             }
 
             Column {
@@ -2112,7 +2336,7 @@ BarWidget {
           spacing: Style.space(6)
 
           Rectangle {
-            width: (parent.width - parent.spacing) / 2
+            width: (parent.width - parent.spacing * 2) / 3
             height: Style.space(30)
             radius: Style.space(6)
             color: refreshArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
@@ -2148,7 +2372,42 @@ BarWidget {
           }
 
           Rectangle {
-            width: (parent.width - parent.spacing) / 2
+            width: (parent.width - parent.spacing * 2) / 3
+            height: Style.space(30)
+            radius: Style.space(6)
+            color: settingsArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+            Behavior on color {
+              ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+            }
+
+            Text {
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(6)
+              anchors.rightMargin: Style.space(6)
+              horizontalAlignment: Text.AlignHCenter
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              text: strings.t("popup.settings")
+              color: settingsArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+
+            MouseArea {
+              id: settingsArea
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.openSettingsPanel()
+            }
+          }
+
+          Rectangle {
+            width: (parent.width - parent.spacing * 2) / 3
             height: Style.space(30)
             radius: Style.space(6)
             color: launchArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
@@ -2227,6 +2486,10 @@ BarWidget {
             enabled: !root.wizardSaving
             placeholderText: strings.t("wizard.searchPlaceholder")
             text: root.wizardQuery
+            Keys.onEscapePressed: function(event) {
+              root.closeWizard()
+              event.accepted = true
+            }
             foreground: Commons.Color.popups.text
             accent: Commons.Color.accent
             font.family: Style.font.family
@@ -2678,6 +2941,7 @@ BarWidget {
             }
           }
         }
+      }
       }
     }
   }

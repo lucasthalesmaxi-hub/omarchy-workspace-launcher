@@ -1400,6 +1400,14 @@ APP_PATCH_KEYS = {
     "enforceTimeoutSeconds",
 }
 
+CONFIG_PATCH_KEYS = {
+    "icon",
+    "notify",
+    "launchGraceSeconds",
+    "keybind",
+    "defaultProfile",
+}
+
 
 def resolve_editable_apps(data: dict, profile_name: str | None) -> list:
     if not isinstance(data, dict):
@@ -1543,6 +1551,72 @@ def mutate_remove_app(config_path: Path, profile_name: str | None, index: int) -
     if index < 1 or index > len(apps):
         raise ValueError(f"app index out of range: {index} (1-{len(apps)})")
     del apps[index - 1]
+    validate_full_config(data)
+    write_config_destination(config_path, data, True)
+
+
+def normalize_config_patch(patch: object) -> dict:
+    if not isinstance(patch, dict):
+        raise ValueError("--update-config expects a JSON object on stdin")
+    unknown = sorted(key for key in patch if key not in CONFIG_PATCH_KEYS)
+    if unknown:
+        raise ValueError("unknown config field(s): " + ", ".join(unknown))
+    if not patch:
+        raise ValueError("--update-config patch must not be empty")
+    out: dict = {}
+    if "icon" in patch:
+        raw = patch.get("icon")
+        if raw is None:
+            raw = ""
+        if not isinstance(raw, str):
+            raise ValueError("'icon' must be a string")
+        value = raw.strip()
+        if len(value) > 32 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            raise ValueError("'icon' must be up to 32 characters without control characters")
+        out["icon"] = value
+    if "notify" in patch:
+        if not isinstance(patch.get("notify"), bool):
+            raise ValueError("'notify' must be a boolean")
+        out["notify"] = patch["notify"]
+    if "launchGraceSeconds" in patch:
+        raw = patch.get("launchGraceSeconds")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError("'launchGraceSeconds' must be a number")
+        number = float(raw)
+        if not math.isfinite(number) or number < 0 or number > 300:
+            raise ValueError("'launchGraceSeconds' must be between 0 and 300")
+        out["launchGraceSeconds"] = int(number) if number.is_integer() else number
+    if "keybind" in patch:
+        raw = patch.get("keybind")
+        if raw is None or raw == "":
+            out["keybind"] = None
+        else:
+            value = normalize_keybind(raw)
+            if not value:
+                raise ValueError("invalid 'keybind' value (max 64 chars, no quotes or control characters)")
+            out["keybind"] = value
+    if "defaultProfile" in patch:
+        raw = patch.get("defaultProfile")
+        if raw is None or raw == "":
+            out["defaultProfile"] = None
+        else:
+            value = strict_profile_name(raw)
+            if not value:
+                raise ValueError("'defaultProfile' must be a non-empty string up to 40 characters")
+            out["defaultProfile"] = value
+    return out
+
+
+def mutate_update_config(config_path: Path, patch: object) -> None:
+    data = load_json_config_file(config_path)
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    clean = normalize_config_patch(patch)
+    for key, value in clean.items():
+        if value is None:
+            data.pop(key, None)
+        else:
+            data[key] = value
     validate_full_config(data)
     write_config_destination(config_path, data, True)
 
@@ -1818,6 +1892,11 @@ def main() -> int:
         help="With --config [--profile NAME]: remove the 1-based app entry INDEX (timestamped backup + atomic write)",
     )
     parser.add_argument(
+        "--update-config",
+        action="store_true",
+        help="With --config: update root fields from a JSON object on stdin (icon, notify, launchGraceSeconds, keybind, defaultProfile), with timestamped backup + atomic write",
+    )
+    parser.add_argument(
         "--migrate",
         action="store_true",
         help="Migrate --config to the current configVersion, stamping the field and writing with a timestamped backup when changed",
@@ -1844,6 +1923,33 @@ def main() -> int:
     try:
         if args.json and not args.doctor:
             raise ValueError("--json requires --doctor/--validate")
+        if args.update_config:
+            conflicting = (
+                args.init is not None
+                or args.from_json
+                or args.apps is not None
+                or args.discover is not None
+                or args.running
+                or args.write is not None
+                or args.bind is not None
+                or args.profile is not None
+                or args.force
+                or args.template is not None
+                or args.import_path is not None
+                or args.export is not None
+                or args.preview
+                or args.update_app is not None
+                or args.remove_app is not None
+                or args.migrate
+                or args.doctor
+            )
+            if conflicting:
+                raise ValueError("--update-config cannot be combined with other action flags")
+            raw = sys.stdin.read(MAX_CONFIG_BYTES + 1)
+            if len(raw) > MAX_CONFIG_BYTES:
+                raise ValueError("update input is too large")
+            mutate_update_config(args.config.expanduser(), json.loads(raw))
+            return 0
         if args.migrate:
             conflicting = (
                 args.init is not None

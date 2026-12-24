@@ -8,11 +8,13 @@
   "description": "Launch a configurable list of apps idempotently into silent Hyprland workspaces from the Omarchy bar",
   "kinds": [
     "bar-widget",
-    "service"
+    "service",
+    "panel"
   ],
   "entryPoints": {
     "barWidget": "BarWidget.qml",
-    "service": "Service.qml"
+    "service": "Service.qml",
+    "panel": "Settings.qml"
   },
   "keepLoaded": true,
   "barWidget": {

@@ -63,4 +63,5 @@ jobs:
               [ -x "$qmllint_bin" ] || qmllint_bin=qmllint
               "$qmllint_bin" -I /omarchy/shell /work/BarWidget.qml
               "$qmllint_bin" -I /omarchy/shell /work/Service.qml
+              "$qmllint_bin" -I /omarchy/shell /work/Settings.qml
             '

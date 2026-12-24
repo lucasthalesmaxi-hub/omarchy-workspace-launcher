@@ -1972,4 +1972,142 @@ grep -Fq '| `alertHighlight` |' "$ROOT/README.md"
 grep -Fq 'omarchy bar set ltm.workspace-launcher badge Dot' "$ROOT/README.md"
 grep -Fq 'omarchy bar set ltm.workspace-launcher alertHighlight false --json' "$ROOT/README.md"
 
+echo "32) Test searchable keyboard-driven popup"
+for POPUP_I18N_KEY in popup.searchPlaceholder popup.noMatches popup.keyboardHint popup.settings; do
+  for I18N_FILE in "$ROOT"/i18n/*.json; do
+    jq -e --arg key "$POPUP_I18N_KEY" 'has($key)' "$I18N_FILE" >/dev/null
+  done
+done
+grep -Fq 'property string popupQuery' "$ROOT/BarWidget.qml"
+grep -Fq 'property int popupSelectedIndex' "$ROOT/BarWidget.qml"
+grep -Fq 'readonly property var popupFilteredApps' "$ROOT/BarWidget.qml"
+grep -Fq 'function clampPopupSelection()' "$ROOT/BarWidget.qml"
+grep -Fq 'function movePopupSelection(delta)' "$ROOT/BarWidget.qml"
+grep -Fq 'function launchSelectedPopupApp()' "$ROOT/BarWidget.qml"
+grep -Fq 'function launchPopupShortcut(position)' "$ROOT/BarWidget.qml"
+grep -Fq 'function focusPopupSearch()' "$ROOT/BarWidget.qml"
+grep -Fq 'id: popupSearchField' "$ROOT/BarWidget.qml"
+grep -Fq 'model: root.popupFilteredApps' "$ROOT/BarWidget.qml"
+grep -Fq 'KeyboardPanel {' "$ROOT/BarWidget.qml"
+grep -Fq 'id: popupKeys' "$ROOT/BarWidget.qml"
+grep -Fq 'Keys.priority: Keys.BeforeItem' "$ROOT/BarWidget.qml"
+grep -Fq 'root.movePopupSelection(1)' "$ROOT/BarWidget.qml"
+grep -Fq 'root.movePopupSelection(-1)' "$ROOT/BarWidget.qml"
+grep -Fq 'root.launchSelectedPopupApp()' "$ROOT/BarWidget.qml"
+grep -Fq 'root.launchPopupShortcut(parseInt(event.text, 10))' "$ROOT/BarWidget.qml"
+grep -Fq 'root.focusPopupSearch()' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.keyboardHint' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.searchPlaceholder' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.noMatches' "$ROOT/BarWidget.qml"
+grep -Fq 'forceActiveFocus()' "$ROOT/BarWidget.qml"
+grep -Fq 'appRow.selected' "$ROOT/BarWidget.qml"
+grep -Fq 'onPopupFilteredAppsChanged' "$ROOT/BarWidget.qml"
+
+echo "33) Test settings panel, shell summon/IPC, wizard request and --update-config"
+jq -e '(.kinds | index("panel")) != null and .entryPoints.panel == "Settings.qml"' "$ROOT/manifest.json" >/dev/null
+test -f "$ROOT/Settings.qml"
+grep -Fq 'property var shell: null' "$ROOT/Settings.qml"
+grep -Fq 'property var manifest: null' "$ROOT/Settings.qml"
+grep -Fq 'property bool opened: false' "$ROOT/Settings.qml"
+grep -Fq 'function open(payloadJson)' "$ROOT/Settings.qml"
+grep -Fq 'function close()' "$ROOT/Settings.qml"
+grep -Fq 'function dismiss()' "$ROOT/Settings.qml"
+grep -Fq '"--update-app"' "$ROOT/Settings.qml"
+grep -Fq '"--remove-app"' "$ROOT/Settings.qml"
+grep -Fq '"--update-config"' "$ROOT/Settings.qml"
+grep -Fq 'OverlayWindow {' "$ROOT/Settings.qml"
+grep -Fq 'Keys.onPressed' "$ROOT/Settings.qml"
+grep -Fq 'requestWizard' "$ROOT/Settings.qml"
+grep -Fq 'root.shell.barConfig' "$ROOT/Settings.qml"
+grep -Fq 'settings.widgetOverrideNote' "$ROOT/Settings.qml"
+for SETTINGS_KEY in $(grep -o 'strings\.t("[^"]*"' "$ROOT/Settings.qml" | sed 's/^strings\.t("//; s/"$//' | sort -u); do
+  for I18N_FILE in "$ROOT"/i18n/*.json; do
+    jq -e --arg key "$SETTINGS_KEY" 'has($key)' "$I18N_FILE" >/dev/null
+  done
+done
+grep -Fq 'IpcHandler {' "$ROOT/Service.qml"
+grep -Fq 'target: "ltm.workspace-launcher"' "$ROOT/Service.qml"
+grep -Fq 'function show(): void' "$ROOT/Service.qml"
+grep -Fq 'function settings(): void' "$ROOT/Service.qml"
+grep -Fq 'function wizard(): void' "$ROOT/Service.qml"
+grep -Fq 'function toggle(): void' "$ROOT/Service.qml"
+grep -Fq 'wizardRequestSerial' "$ROOT/Service.qml"
+grep -Fq 'function requestWizard()' "$ROOT/Service.qml"
+grep -Fq 'function summonPanel(payloadJson)' "$ROOT/Service.qml"
+grep -Fq 'function hidePanel()' "$ROOT/Service.qml"
+grep -Fq 'function openSettingsPanel()' "$ROOT/BarWidget.qml"
+grep -Fq 'bar.shell.summon(root.moduleName' "$ROOT/BarWidget.qml"
+grep -Fq 'omarchy-shell' "$ROOT/BarWidget.qml"
+grep -Fq 'function openWizardFromRequest()' "$ROOT/BarWidget.qml"
+grep -Fq 'onWizardRequestSerialChanged' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.settings' "$ROOT/BarWidget.qml"
+grep -Fq 'Settings.qml' "$ROOT/.github/workflows/validate.yml"
+grep -Fq 'Settings.qml' "$ROOT/README.md"
+grep -Fq 'omarchy-shell shell summon ltm.workspace-launcher' "$ROOT/README.md"
+grep -Fq 'omarchy-shell ltm.workspace-launcher settings' "$ROOT/README.md"
+grep -Fq -- '--update-config' "$ROOT/README.md"
+grep -Fq 'Future 4' "$ROOT/CHANGELOG.md"
+grep -Fq 'Future 5' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 4. Searchable popup with keyboard navigation' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 5. Shell/menu integration and full settings window' "$ROOT/CHANGELOG.md"
+
+PANEL_CFG="$TMP/panel-config.json"
+cat >"$PANEL_CFG" <<'EOF'
+{
+  "icon": "A",
+  "notify": true,
+  "launchGraceSeconds": 20,
+  "keybind": "SUPER + SHIFT + OLD",
+  "defaultProfile": "Work",
+  "profiles": [
+    { "name": "Work", "apps": [
+      { "name": "Work App", "command": ["/bin/true"], "class": "work.App", "workspace": 1 }
+    ]},
+    { "name": "Play", "apps": [
+      { "name": "Play App", "command": ["/bin/true"], "class": "play.App", "workspace": 2 }
+    ]}
+  ]
+}
+EOF
+cp "$PANEL_CFG" "$TMP/panel-config-original.json"
+printf '%s\n' '{"icon":"B","notify":false,"launchGraceSeconds":35,"keybind":"SUPER + SHIFT + NEW","defaultProfile":"Play"}' \
+  | "$GEN" --config "$PANEL_CFG" --update-config >/dev/null
+jq -e '.icon == "B" and .notify == false and .launchGraceSeconds == 35 and .keybind == "SUPER + SHIFT + NEW" and .defaultProfile == "Play" and (.profiles | length) == 2 and .profiles[0].apps[0].name == "Work App" and .profiles[1].apps[0].name == "Play App"' "$PANEL_CFG" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'panel-config.json.bak.*' | wc -l)" -eq 1
+cmp -s "$(find "$TMP" -maxdepth 1 -name 'panel-config.json.bak.*' | head -n 1)" "$TMP/panel-config-original.json"
+printf '%s\n' '{"keybind":"","defaultProfile":""}' | "$GEN" --config "$PANEL_CFG" --update-config >/dev/null
+jq -e '(has("keybind") | not) and (has("defaultProfile") | not) and .notify == false and .icon == "B"' "$PANEL_CFG" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'panel-config.json.bak.*' | wc -l)" -eq 2
+cp "$PANEL_CFG" "$TMP/panel-config-before-invalid.json"
+if printf '%s\n' '{"bogus":1}' | "$GEN" --config "$PANEL_CFG" --update-config >/dev/null 2>&1; then
+  echo "expected --update-config unknown field to fail" >&2
+  exit 1
+fi
+if printf '%s\n' '{"launchGraceSeconds":301}' | "$GEN" --config "$PANEL_CFG" --update-config >/dev/null 2>&1; then
+  echo "expected --update-config invalid grace to fail" >&2
+  exit 1
+fi
+if printf '%s\n' '{"keybind":"BAD\"QUOTE"}' | "$GEN" --config "$PANEL_CFG" --update-config >/dev/null 2>&1; then
+  echo "expected --update-config invalid keybind to fail" >&2
+  exit 1
+fi
+if printf '%s\n' '{}' | "$GEN" --config "$PANEL_CFG" --update-config >/dev/null 2>&1; then
+  echo "expected --update-config empty patch to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$PANEL_CFG" --update-config >/dev/null 2>&1 <<<'{"notify":'; then
+  echo "expected --update-config malformed JSON to fail" >&2
+  exit 1
+fi
+if printf '%s\n' '{"notify":false}' | "$GEN" --config "$PANEL_CFG" --profile Work --update-config >/dev/null 2>&1; then
+  echo "expected --update-config with --profile to fail" >&2
+  exit 1
+fi
+if printf '%s\n' '{"notify":false}' | "$GEN" --config "$PANEL_CFG" --update-config --doctor >/dev/null 2>&1; then
+  echo "expected --update-config with --doctor to fail" >&2
+  exit 1
+fi
+cmp -s "$PANEL_CFG" "$TMP/panel-config-before-invalid.json"
+test "$(find "$TMP" -maxdepth 1 -name 'panel-config.json.bak.*' | wc -l)" -eq 2
+
 echo "All tests passed."

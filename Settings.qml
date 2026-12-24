@@ -1,0 +1,1201 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls as QQC
+import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "ServiceLink.js" as ServiceLink
+
+// Dedicated settings panel (`kind: panel`) summoned by the shell/menu/IPC:
+//   omarchy-shell shell summon ltm.workspace-launcher
+//   omarchy-shell ltm.workspace-launcher settings
+// It edits workspace-launcher.json through the same validated CLI paths as the
+// bar popup (--update-app / --remove-app) plus --update-config for root fields,
+// with timestamped backups and atomic writes done by generate-hypr-rules.
+Item {
+  id: root
+
+  property var shell: null
+  property var manifest: null
+  property var service: null
+  property bool opened: false
+
+  readonly property string pluginId: "ltm.workspace-launcher"
+  readonly property string pluginDir: {
+    var url = String(Qt.resolvedUrl("."))
+    var path = url.indexOf("file://") === 0 ? decodeURIComponent(url.slice(7)) : url
+    return path.replace(/\/+$/, "")
+  }
+  readonly property string generatorScript: root.pluginDir + "/bin/generate-hypr-rules"
+  readonly property string homeDir: Quickshell.env("HOME") || ""
+  readonly property string configHome: {
+    var xdg = String(Quickshell.env("XDG_CONFIG_HOME") || "").trim()
+    if (xdg !== "" && xdg.charAt(0) === "/") return xdg.replace(/\/+$/, "")
+    return root.homeDir + "/.config"
+  }
+  readonly property string defaultConfigPath: root.configHome + "/omarchy/workspace-launcher.json"
+  readonly property var widgetEntry: root.findWidgetEntry()
+  readonly property string configuredPath: root.expandPath(
+    root.widgetEntry && typeof root.widgetEntry.configPath === "string" ? root.widgetEntry.configPath : "")
+  readonly property string configPath: root.configuredPath !== "" ? root.configuredPath : root.defaultConfigPath
+  readonly property bool hasWidgetOverrides: {
+    var entry = root.widgetEntry
+    if (!entry || typeof entry !== "object") return false
+    var keys = ["configPath", "notify", "launchGraceSeconds", "keybind", "defaultProfile", "apps"]
+    for (var i = 0; i < keys.length; i++) {
+      if (entry[keys[i]] !== undefined && entry[keys[i]] !== null) return true
+    }
+    return false
+  }
+
+  property var configData: null
+  property bool configLoaded: false
+  property string configError: ""
+  property string selectedProfile: ""
+  property string notice: ""
+  property string mutationError: ""
+  property int editingIndex: 0
+  property string editName: ""
+  property string editWorkspace: ""
+  property string editClass: ""
+  property string editMatchTitle: ""
+  property int removeConfirmIndex: 0
+  property string generalIcon: ""
+  property bool generalNotify: true
+  property string generalGrace: "20"
+  property string generalKeybind: ""
+  property string generalDefaultProfile: ""
+
+  property bool mutationSaving: false
+  property string mutationMode: ""
+  property int mutationIndex: 0
+  property string mutationPayload: ""
+  property string mutationStdout: ""
+  property string mutationStderr: ""
+  property int mutationExit: -1
+  property bool mutationStdoutDone: false
+  property bool mutationStderrDone: false
+  property bool mutationStarted: false
+
+  readonly property var rawProfiles: {
+    var data = root.configData
+    return data && Array.isArray(data.profiles) ? data.profiles : []
+  }
+  readonly property var profileNames: {
+    var out = []
+    for (var i = 0; i < root.rawProfiles.length && out.length < 16; i++) {
+      var profile = root.rawProfiles[i]
+      if (!profile || typeof profile !== "object" || Array.isArray(profile)) continue
+      var name = typeof profile.name === "string" ? profile.name.trim() : ""
+      if (name === "" || name.length > 40 || out.indexOf(name) !== -1) continue
+      out.push(name)
+    }
+    return out
+  }
+  readonly property var activeRawApps: {
+    var data = root.configData
+    if (!data || typeof data !== "object" || Array.isArray(data)) return []
+    if (root.rawProfiles.length > 0) {
+      for (var i = 0; i < root.rawProfiles.length; i++) {
+        var profile = root.rawProfiles[i]
+        if (profile && typeof profile === "object" && String(profile.name || "").trim() === root.selectedProfile
+            && Array.isArray(profile.apps)) {
+          return profile.apps
+        }
+      }
+      return []
+    }
+    return Array.isArray(data.apps) ? data.apps : []
+  }
+  readonly property var appRows: {
+    var raw = root.activeRawApps
+    var out = []
+    for (var i = 0; i < raw.length && out.length < 32; i++) {
+      var entry = raw[i]
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
+      out.push({
+        index: i + 1,
+        name: typeof entry.name === "string" ? entry.name : "",
+        workspace: entry.workspace !== undefined && entry.workspace !== null ? String(entry.workspace) : "",
+        winClass: typeof entry["class"] === "string" ? entry["class"] : "",
+        matchTitle: typeof entry.matchTitle === "string" ? entry.matchTitle : ""
+      })
+    }
+    return out
+  }
+
+  function expandPath(value) {
+    var path = String(value || "").trim()
+    if (path === "~") return root.homeDir
+    if (path.indexOf("~/") === 0) return root.homeDir + path.slice(1)
+    return path
+  }
+
+  function findWidgetEntry() {
+    var cfg = root.shell && root.shell.barConfig ? root.shell.barConfig : null
+    if (!cfg || !cfg.layout || typeof cfg.layout !== "object") return ({})
+    var sections = ["left", "centerBegin", "center", "centerEnd", "tray", "right"]
+    for (var s = 0; s < sections.length; s++) {
+      var list = cfg.layout[sections[s]]
+      if (!Array.isArray(list)) continue
+      for (var i = 0; i < list.length; i++) {
+        var entry = list[i]
+        if (entry && typeof entry === "object" && String(entry.id || "") === root.pluginId) return entry
+      }
+    }
+    return ({})
+  }
+
+  function workspaceLabel(value) {
+    var raw = String(value || "").trim()
+    var match = raw.match(/^(\d+)(?:\s|$)/)
+    if (match) return Commons.I18n.formatNumber(Number(match[1]))
+    return raw
+  }
+
+  function parseConfig(raw) {
+    try {
+      var text = String(raw || "")
+      if (text.length > 1048576) throw new Error("config is too large")
+      var data = JSON.parse(text)
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("top level must be an object")
+      root.configData = data
+      root.configLoaded = true
+      root.configError = ""
+      root.loadGeneralFields(data)
+      root.syncSelectedProfile(data)
+    } catch (e) {
+      root.configData = null
+      root.configLoaded = false
+      root.configError = strings.t("settings.errorConfig").arg(String(e && e.message ? e.message : e).slice(0, 160))
+    }
+  }
+
+  function onConfigLoadFailed() {
+    root.configData = null
+    root.configLoaded = false
+    root.configError = strings.t("settings.errorConfig").arg(root.configPath)
+  }
+
+  function loadGeneralFields(data) {
+    root.generalIcon = typeof data.icon === "string" ? data.icon : ""
+    root.generalNotify = data.notify !== false
+    root.generalGrace = data.launchGraceSeconds !== undefined && data.launchGraceSeconds !== null
+      ? String(data.launchGraceSeconds) : "20"
+    root.generalKeybind = typeof data.keybind === "string" ? data.keybind : ""
+    root.generalDefaultProfile = typeof data.defaultProfile === "string" ? data.defaultProfile : ""
+  }
+
+  function syncSelectedProfile(data) {
+    var names = root.profileNames
+    if (names.length === 0) {
+      root.selectedProfile = ""
+      return
+    }
+    if (root.selectedProfile !== "" && names.indexOf(root.selectedProfile) !== -1) return
+    var preferred = data && typeof data.defaultProfile === "string" ? data.defaultProfile.trim() : ""
+    root.selectedProfile = names.indexOf(preferred) !== -1 ? preferred : names[0]
+  }
+
+  function selectProfile(name) {
+    var key = String(name || "")
+    if (key === "" || key === root.selectedProfile) return
+    root.selectedProfile = key
+    root.closeEditApp()
+    root.cancelRemoveApp()
+    root.mutationError = ""
+  }
+
+  function appByIndex(index) {
+    var key = Number(index) || 0
+    var rows = root.appRows
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].index === key) return rows[i]
+    }
+    return null
+  }
+
+  function appNameByIndex(index) {
+    var app = root.appByIndex(index)
+    return app ? app.name : ""
+  }
+
+  function startEditApp(index) {
+    if (root.mutationSaving) return
+    var app = root.appByIndex(index)
+    if (!app) return
+    root.removeConfirmIndex = 0
+    root.editingIndex = app.index
+    root.editName = app.name
+    root.editWorkspace = app.workspace
+    root.editClass = app.winClass
+    root.editMatchTitle = app.matchTitle
+    root.mutationError = ""
+  }
+
+  function closeEditApp() {
+    root.editingIndex = 0
+    root.editName = ""
+    root.editWorkspace = ""
+    root.editClass = ""
+    root.editMatchTitle = ""
+  }
+
+  function requestRemoveApp(index) {
+    if (root.mutationSaving) return
+    var app = root.appByIndex(index)
+    if (!app) return
+    root.closeEditApp()
+    root.removeConfirmIndex = app.index
+    root.mutationError = ""
+  }
+
+  function cancelRemoveApp() {
+    root.removeConfirmIndex = 0
+  }
+
+  function resetMutationState() {
+    root.mutationStdout = ""
+    root.mutationStderr = ""
+    root.mutationExit = -1
+    root.mutationStdoutDone = false
+    root.mutationStderrDone = false
+    root.mutationStarted = false
+  }
+
+  function startMutation(mode, index, payload) {
+    if (root.mutationSaving || mutationProcess.running) return
+    root.resetMutationState()
+    root.mutationSaving = true
+    root.mutationMode = mode
+    root.mutationIndex = index
+    root.mutationPayload = payload || ""
+    root.mutationError = ""
+    root.notice = ""
+    var args = [root.generatorScript, "--config", root.configPath]
+    if (mode === "update") {
+      if (root.rawProfiles.length > 0 && root.selectedProfile !== "") {
+        args.push("--profile")
+        args.push(root.selectedProfile)
+      }
+      args.push("--update-app")
+      args.push(String(index))
+    } else if (mode === "remove") {
+      if (root.rawProfiles.length > 0 && root.selectedProfile !== "") {
+        args.push("--profile")
+        args.push(root.selectedProfile)
+      }
+      args.push("--remove-app")
+      args.push(String(index))
+    } else {
+      args.push("--update-config")
+    }
+    mutationProcess.stdinEnabled = root.mutationPayload !== ""
+    mutationProcess.command = args
+    mutationProcess.running = true
+  }
+
+  function startUpdateApp() {
+    if (root.mutationSaving) return
+    var app = root.appByIndex(root.editingIndex)
+    if (!app) return
+    var name = String(root.editName || "").trim()
+    if (name === "") {
+      root.mutationError = strings.t("popup.errorName")
+      return
+    }
+    var wsRaw = String(root.editWorkspace || "").trim()
+    if (wsRaw === "") {
+      root.mutationError = strings.t("popup.errorWorkspace")
+      return
+    }
+    var wsVal = /^\d+$/.test(wsRaw) ? Number(wsRaw) : wsRaw
+    var matchTitle = String(root.editMatchTitle || "").trim()
+    var patch = {
+      name: name,
+      workspace: wsVal,
+      "class": String(root.editClass || "").trim()
+    }
+    if (matchTitle !== "" || app.matchTitle !== "") patch.matchTitle = matchTitle
+    root.startMutation("update", root.editingIndex, JSON.stringify(patch) + "\n")
+  }
+
+  function confirmRemoveApp() {
+    if (root.mutationSaving || root.removeConfirmIndex <= 0) return
+    root.startMutation("remove", root.removeConfirmIndex, "")
+  }
+
+  function saveGeneral() {
+    if (root.mutationSaving || !root.configLoaded) return
+    var raw = String(root.generalGrace || "").trim()
+    var grace = Number(raw)
+    if (raw === "" || !isFinite(grace) || grace < 0 || grace > 300) {
+      root.mutationError = strings.t("settings.errorGrace")
+      return
+    }
+    var patch = {
+      icon: String(root.generalIcon || "").trim(),
+      notify: root.generalNotify === true,
+      launchGraceSeconds: grace,
+      keybind: String(root.generalKeybind || "").trim(),
+      defaultProfile: String(root.generalDefaultProfile || "").trim()
+    }
+    root.startMutation("config", 0, JSON.stringify(patch) + "\n")
+  }
+
+  function finishMutation() {
+    if (root.mutationExit === -1 || !root.mutationStdoutDone || !root.mutationStderrDone) return
+    var code = root.mutationExit
+    var stderr = root.mutationStderr
+    var mode = root.mutationMode
+    root.resetMutationState()
+    root.mutationSaving = false
+    if (code !== 0) {
+      var detail = String(stderr || "").replace(/\s+/g, " ").trim().slice(0, 220)
+      var prefix = mode === "update" ? strings.t("popup.editError")
+        : (mode === "remove" ? strings.t("popup.removeError") : strings.t("settings.errorSave"))
+      root.mutationError = prefix + (detail !== "" ? ": " + detail : "")
+      return
+    }
+    root.editingIndex = 0
+    root.removeConfirmIndex = 0
+    root.editName = ""
+    root.editWorkspace = ""
+    root.editClass = ""
+    root.editMatchTitle = ""
+    root.mutationError = ""
+    root.notice = mode === "update" ? strings.t("popup.updated")
+      : (mode === "remove" ? strings.t("popup.removed") : strings.t("settings.saved"))
+    noticeTimer.restart()
+    configFile.reload()
+    if (root.service && typeof root.service.refresh === "function") root.service.refresh()
+  }
+
+  function reloadConfig() {
+    root.mutationError = ""
+    configFile.reload()
+    if (root.service && typeof root.service.refresh === "function") root.service.refresh()
+  }
+
+  function requestWizard() {
+    if (root.service && typeof root.service.requestWizard === "function") {
+      root.service.requestWizard()
+      root.dismiss()
+    } else {
+      root.mutationError = strings.t("settings.wizardUnavailable")
+    }
+  }
+
+  function open(payloadJson) {
+    var payload = {}
+    try { payload = JSON.parse(String(payloadJson || "{}")) || {} } catch (e) { payload = {} }
+    root.opened = true
+    root.notice = ""
+    root.mutationError = ""
+    root.closeEditApp()
+    root.cancelRemoveApp()
+    if (payload && typeof payload.profile === "string" && payload.profile.trim() !== "") {
+      root.selectedProfile = payload.profile.trim()
+    }
+    configFile.reload()
+    if (root.service && typeof root.service.refresh === "function") root.service.refresh()
+    Qt.callLater(function() {
+      if (root.opened) keyCatcher.forceActiveFocus()
+    })
+  }
+
+  function close() {
+    root.opened = false
+    root.notice = ""
+    root.mutationError = ""
+    root.closeEditApp()
+    root.cancelRemoveApp()
+  }
+
+  function dismiss() {
+    if (root.shell && typeof root.shell.hide === "function") root.shell.hide(root.pluginId)
+    else root.close()
+  }
+
+  function show() { root.open("{}") }
+  function hide() { root.close() }
+
+  Component.onCompleted: {
+    if (!root.service) root.service = ServiceLink.current()
+  }
+
+  implicitWidth: 0
+  implicitHeight: 0
+
+  Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  FileView {
+    id: configFile
+    path: root.configPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.parseConfig(text())
+    onLoadFailed: root.onConfigLoadFailed()
+  }
+
+  Process {
+    id: mutationProcess
+    stdinEnabled: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.mutationStdout = text
+        root.mutationStdoutDone = true
+        root.finishMutation()
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.mutationStderr = text
+        root.mutationStderrDone = true
+        root.finishMutation()
+      }
+    }
+    onStarted: {
+      root.mutationStarted = true
+      var payload = root.mutationPayload
+      root.mutationPayload = ""
+      if (payload !== "") write(payload)
+      stdinEnabled = false
+    }
+    onExited: function(code) {
+      root.mutationExit = code
+      root.finishMutation()
+    }
+    onRunningChanged: {
+      if (!running && !root.mutationStarted && root.mutationSaving && root.mutationExit === -1) {
+        stdinEnabled = false
+        root.mutationExit = 1
+        root.mutationStdout = ""
+        root.mutationStderr = ""
+        root.mutationStdoutDone = true
+        root.mutationStderrDone = true
+        root.finishMutation()
+      }
+    }
+  }
+
+  Timer {
+    id: noticeTimer
+    interval: 5000
+    repeat: false
+    onTriggered: root.notice = ""
+  }
+
+  OverlayWindow {
+    id: overlay
+    shown: root.opened
+    WlrLayershell.namespace: "omarchy-workspace-launcher-settings"
+
+    Rectangle {
+      anchors.fill: parent
+      color: Qt.rgba(0, 0, 0, 0.62)
+
+      MouseArea {
+        anchors.fill: parent
+        onClicked: root.dismiss()
+      }
+    }
+
+    Item {
+      id: keyCatcher
+      anchors.fill: parent
+      focus: true
+      Keys.priority: Keys.BeforeItem
+      Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Escape) {
+          if (root.editingIndex > 0 && !root.mutationSaving) root.closeEditApp()
+          else if (root.removeConfirmIndex > 0 && !root.mutationSaving) root.cancelRemoveApp()
+          else root.dismiss()
+          event.accepted = true
+        }
+      }
+
+      BorderSurface {
+        id: card
+        anchors.centerIn: parent
+        width: Math.min(parent.width - Style.space(48), Style.space(720))
+        height: Math.min(parent.height - Style.space(48), Style.space(620))
+        color: Commons.Color.popups.background
+        borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
+        padding: Style.spacing.popupPadding
+        radius: Style.cornerRadius
+
+        MouseArea { anchors.fill: parent; onClicked: {} }
+
+        Item {
+          anchors.fill: parent
+          anchors.topMargin: card.contentTopInset
+          anchors.bottomMargin: card.contentBottomInset
+          anchors.leftMargin: card.contentLeftInset
+          anchors.rightMargin: card.contentRightInset
+
+          ColumnLayout {
+            id: layout
+            anchors.fill: parent
+            spacing: Style.space(10)
+
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(8)
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(2)
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  text: strings.t("settings.title")
+                  color: Commons.Color.popups.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.subtitle
+                  font.bold: true
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  textFormat: Text.PlainText
+                  elide: Text.ElideMiddle
+                  text: strings.t("settings.subtitle").arg(root.configPath)
+                  color: Commons.Color.popups.text
+                  opacity: 0.62
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              Button {
+                text: strings.t("settings.close")
+                focusable: true
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                fontSize: Style.font.bodySmall
+                onClicked: root.dismiss()
+              }
+            }
+
+            Rectangle {
+              visible: root.notice !== ""
+              Layout.fillWidth: true
+              implicitHeight: noticeLabel.implicitHeight + Style.space(12)
+              radius: Style.space(5)
+              color: Style.selectedFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+              Text {
+                id: noticeLabel
+                anchors.centerIn: parent
+                width: parent.width - Style.space(16)
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                text: root.notice
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
+            }
+
+            Text {
+              visible: root.mutationError !== ""
+              Layout.fillWidth: true
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              text: root.mutationError
+              color: Commons.Color.urgent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Text {
+              visible: root.configError !== ""
+              Layout.fillWidth: true
+              wrapMode: Text.WordWrap
+              textFormat: Text.PlainText
+              text: root.configError
+              color: Commons.Color.urgent
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            Flickable {
+              id: scroll
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+              clip: true
+              contentWidth: width
+              contentHeight: contentColumn.implicitHeight
+              boundsBehavior: Flickable.StopAtBounds
+              flickableDirection: Flickable.VerticalFlick
+              QQC.ScrollBar.vertical: QQC.ScrollBar { policy: QQC.ScrollBar.AsNeeded }
+
+              ColumnLayout {
+                id: contentColumn
+                width: scroll.width
+                spacing: Style.space(12)
+
+                ColumnLayout {
+                  visible: root.profileNames.length >= 2
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: strings.t("settings.profiles")
+                    color: Commons.Color.popups.text
+                    opacity: 0.65
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                  }
+
+                  Flow {
+                    Layout.fillWidth: true
+                    spacing: Style.space(6)
+
+                    Repeater {
+                      model: root.profileNames
+
+                      Rectangle {
+                        id: profileChip
+                        required property var modelData
+                        readonly property bool active: String(profileChip.modelData) === root.selectedProfile
+                        width: profileChipText.implicitWidth + Style.space(16)
+                        height: Style.space(26)
+                        radius: Style.space(5)
+                        color: profileChip.active
+                          ? Commons.Color.accent
+                          : (profileChipArea.containsMouse
+                            ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                            : "transparent")
+
+                        Text {
+                          id: profileChipText
+                          anchors.centerIn: parent
+                          textFormat: Text.PlainText
+                          text: String(profileChip.modelData)
+                          color: profileChip.active ? Commons.Color.background : Commons.Color.popups.text
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.bodySmall
+                          font.bold: profileChip.active
+                        }
+
+                        MouseArea {
+                          id: profileChipArea
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: root.selectProfile(String(profileChip.modelData))
+                        }
+                      }
+                    }
+                  }
+                }
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: strings.t("settings.appsCount").arg(Commons.I18n.formatNumber(root.appRows.length))
+                    color: Commons.Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+
+                  Button {
+                    text: strings.t("settings.wizard")
+                    focusable: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.bodySmall
+                    onClicked: root.requestWizard()
+                  }
+
+                  Button {
+                    text: strings.t("settings.refresh")
+                    focusable: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.bodySmall
+                    onClicked: root.reloadConfig()
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  wrapMode: Text.WordWrap
+                  textFormat: Text.PlainText
+                  text: strings.t("settings.wizardHint")
+                  color: Commons.Color.popups.text
+                  opacity: 0.58
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+
+                Text {
+                  visible: root.configLoaded && root.appRows.length === 0
+                  Layout.fillWidth: true
+                  wrapMode: Text.WordWrap
+                  textFormat: Text.PlainText
+                  text: strings.t("settings.noApps")
+                  color: Commons.Color.popups.text
+                  opacity: 0.7
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                ColumnLayout {
+                  visible: root.appRows.length > 0
+                  Layout.fillWidth: true
+                  spacing: Style.space(4)
+
+                  Repeater {
+                    model: root.appRows
+
+                    Rectangle {
+                      id: appRow
+                      required property var modelData
+                      Layout.fillWidth: true
+                      implicitHeight: appRowContent.implicitHeight + Style.space(10)
+                      radius: Style.space(5)
+                      color: Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+                      RowLayout {
+                        id: appRowContent
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: Style.space(8)
+                        anchors.rightMargin: Style.space(4)
+                        spacing: Style.space(6)
+
+                        Text {
+                          Layout.fillWidth: true
+                          textFormat: Text.PlainText
+                          elide: Text.ElideRight
+                          text: appRow.modelData.name
+                          color: Commons.Color.popups.text
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.body
+                        }
+
+                        Text {
+                          visible: appRow.modelData.workspace !== ""
+                          textFormat: Text.PlainText
+                          text: strings.t("popup.workspace").arg(root.workspaceLabel(appRow.modelData.workspace))
+                          color: Commons.Color.accent
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.bodySmall
+                          font.bold: true
+                        }
+
+                        Text {
+                          visible: appRow.modelData.winClass !== ""
+                          Layout.maximumWidth: Style.space(150)
+                          textFormat: Text.PlainText
+                          elide: Text.ElideRight
+                          text: appRow.modelData.winClass
+                          color: Commons.Color.popups.text
+                          opacity: 0.58
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.caption
+                        }
+
+                        PanelActionButton {
+                          iconText: "✎"
+                          size: Style.space(24)
+                          focusable: false
+                          foreground: Commons.Color.popups.text
+                          hoverColor: Commons.Color.accent
+                          tooltipText: strings.t("popup.action.edit")
+                          onClicked: root.startEditApp(appRow.modelData.index)
+                        }
+
+                        PanelActionButton {
+                          iconText: "✕"
+                          size: Style.space(24)
+                          focusable: false
+                          foreground: Commons.Color.popups.text
+                          hoverColor: Commons.Color.urgent
+                          tooltipText: strings.t("popup.action.remove")
+                          onClicked: root.requestRemoveApp(appRow.modelData.index)
+                        }
+                      }
+                    }
+                  }
+                }
+
+                Rectangle {
+                  visible: root.editingIndex > 0 && !root.mutationSaving
+                  Layout.fillWidth: true
+                  implicitHeight: editColumn.implicitHeight + Style.space(16)
+                  radius: Style.space(5)
+                  color: Style.selectedFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+                  ColumnLayout {
+                    id: editColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: Style.space(8)
+                    spacing: Style.space(6)
+
+                    Text {
+                      textFormat: Text.PlainText
+                      text: strings.t("popup.editTitle")
+                      color: Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.body
+                      font.bold: true
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      placeholderText: strings.t("popup.editName")
+                      text: root.editName
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      verticalPadding: Style.space(4)
+                      onTextChanged: if (text !== root.editName) root.editName = text
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      placeholderText: strings.t("popup.editWorkspace")
+                      text: root.editWorkspace
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      verticalPadding: Style.space(4)
+                      onTextChanged: if (text !== root.editWorkspace) root.editWorkspace = text
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      placeholderText: strings.t("popup.editClass")
+                      text: root.editClass
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      verticalPadding: Style.space(4)
+                      onTextChanged: if (text !== root.editClass) root.editClass = text
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      placeholderText: strings.t("settings.matchTitle")
+                      text: root.editMatchTitle
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      verticalPadding: Style.space(4)
+                      onTextChanged: if (text !== root.editMatchTitle) root.editMatchTitle = text
+                    }
+
+                    RowLayout {
+                      spacing: Style.space(6)
+
+                      Button {
+                        text: strings.t("popup.cancel")
+                        focusable: true
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.accent
+                        fontSize: Style.font.bodySmall
+                        onClicked: root.closeEditApp()
+                      }
+
+                      Button {
+                        text: root.mutationSaving ? strings.t("popup.saving") : strings.t("popup.save")
+                        enabled: !root.mutationSaving
+                        focusable: true
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.accent
+                        fontSize: Style.font.bodySmall
+                        onClicked: root.startUpdateApp()
+                      }
+                    }
+                  }
+                }
+
+                Rectangle {
+                  visible: root.removeConfirmIndex > 0 && !root.mutationSaving
+                  Layout.fillWidth: true
+                  implicitHeight: confirmColumn.implicitHeight + Style.space(16)
+                  radius: Style.space(5)
+                  color: Style.normalFillFor(Commons.Color.popups.text, Commons.Color.urgent)
+
+                  ColumnLayout {
+                    id: confirmColumn
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: Style.space(8)
+                    spacing: Style.space(6)
+
+                    Text {
+                      Layout.fillWidth: true
+                      wrapMode: Text.WordWrap
+                      textFormat: Text.PlainText
+                      text: strings.t("popup.removeConfirm").arg(root.appNameByIndex(root.removeConfirmIndex))
+                      color: Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.body
+                    }
+
+                    RowLayout {
+                      spacing: Style.space(6)
+
+                      Button {
+                        text: strings.t("popup.cancel")
+                        focusable: true
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.accent
+                        fontSize: Style.font.bodySmall
+                        onClicked: root.cancelRemoveApp()
+                      }
+
+                      Button {
+                        text: root.mutationSaving ? strings.t("popup.saving") : strings.t("popup.removeConfirmAction")
+                        enabled: !root.mutationSaving
+                        focusable: true
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.urgent
+                        fontSize: Style.font.bodySmall
+                        onClicked: root.confirmRemoveApp()
+                      }
+                    }
+                  }
+                }
+
+                Text {
+                  visible: root.mutationSaving
+                  textFormat: Text.PlainText
+                  text: strings.t("popup.saving")
+                  color: Commons.Color.popups.text
+                  opacity: 0.7
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Rectangle {
+                  Layout.fillWidth: true
+                  implicitHeight: 1
+                  color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.14)
+                }
+
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: strings.t("settings.general")
+                    color: Commons.Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+
+                  Text {
+                    visible: root.hasWidgetOverrides
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: strings.t("settings.widgetOverrideNote")
+                    color: Commons.Color.popups.text
+                    opacity: 0.6
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(8)
+
+                    Text {
+                      Layout.preferredWidth: Style.space(135)
+                      textFormat: Text.PlainText
+                      wrapMode: Text.WordWrap
+                      text: strings.t("settings.icon")
+                      color: Commons.Color.popups.text
+                      opacity: 0.75
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      text: root.generalIcon
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      verticalPadding: Style.space(4)
+                      onTextChanged: if (text !== root.generalIcon) root.generalIcon = text
+                    }
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(8)
+
+                    Text {
+                      Layout.preferredWidth: Style.space(135)
+                      Layout.fillWidth: false
+                      textFormat: Text.PlainText
+                      wrapMode: Text.WordWrap
+                      text: strings.t("settings.notify")
+                      color: Commons.Color.popups.text
+                      opacity: 0.75
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    Button {
+                      text: root.generalNotify ? strings.t("settings.notifyOn") : strings.t("settings.notifyOff")
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.bodySmall
+                      onClicked: root.generalNotify = !root.generalNotify
+                    }
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(8)
+
+                    Text {
+                      Layout.preferredWidth: Style.space(135)
+                      textFormat: Text.PlainText
+                      wrapMode: Text.WordWrap
+                      text: strings.t("settings.launchGrace")
+                      color: Commons.Color.popups.text
+                      opacity: 0.75
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      text: root.generalGrace
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      verticalPadding: Style.space(4)
+                      onTextChanged: if (text !== root.generalGrace) root.generalGrace = text
+                    }
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(8)
+
+                    Text {
+                      Layout.preferredWidth: Style.space(135)
+                      textFormat: Text.PlainText
+                      wrapMode: Text.WordWrap
+                      text: strings.t("settings.keybind")
+                      color: Commons.Color.popups.text
+                      opacity: 0.75
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      placeholderText: "SUPER + SHIFT + W"
+                      text: root.generalKeybind
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      verticalPadding: Style.space(4)
+                      onTextChanged: if (text !== root.generalKeybind) root.generalKeybind = text
+                    }
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(8)
+
+                    Text {
+                      Layout.preferredWidth: Style.space(135)
+                      textFormat: Text.PlainText
+                      wrapMode: Text.WordWrap
+                      text: strings.t("settings.defaultProfile")
+                      color: Commons.Color.popups.text
+                      opacity: 0.75
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    TextField {
+                      Layout.fillWidth: true
+                      text: root.generalDefaultProfile
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      verticalPadding: Style.space(4)
+                      onTextChanged: if (text !== root.generalDefaultProfile) root.generalDefaultProfile = text
+                    }
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(8)
+
+                    Button {
+                      text: root.mutationSaving ? strings.t("popup.saving") : strings.t("settings.saveGeneral")
+                      enabled: root.configLoaded && !root.mutationSaving
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.bodySmall
+                      onClicked: root.saveGeneral()
+                    }
+                  }
+                }
+              }
+            }
+
+            Text {
+              Layout.fillWidth: true
+              textFormat: Text.PlainText
+              elide: Text.ElideMiddle
+              text: strings.t("settings.commandHint").arg(root.pluginId)
+              color: Commons.Color.popups.text
+              opacity: 0.5
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+          }
+        }
+      }
+    }
+  }
+}

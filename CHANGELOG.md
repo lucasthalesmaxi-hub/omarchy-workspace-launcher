@@ -189,6 +189,58 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     `omarchy plugin validate .`, `qmllint` on `BarWidget.qml` and
     `Service.qml`, `omarchy agent look plugin .`, and a Quickshell offscreen
     harness exercising live badge/alert states passed locally.
+- **Future 4 — Searchable, keyboard-driven popup**
+  - The bar popup is now a `KeyboardPanel` with a filter field focused
+    automatically on open. Typing filters the app list by name, workspace and
+    window class; `↑`/`↓` move the highlighted selection, `Enter` launches the
+    selected app, `1`–`9` quick-launch the first nine filtered apps, `/` focuses
+    the filter and `Esc` closes the popup (or cancels an open edit/removal or
+    closes the wizard).
+  - Selected row highlighting follows the keyboard or filtered results; mouse
+    clicks select the clicked row before launching. The wizard search field
+    receives focus after discovery and `Esc` closes the wizard.
+  - New localized keys `popup.searchPlaceholder`, `popup.noMatches`,
+    `popup.keyboardHint` and `popup.settings` in `en`, `pt-BR` and `es`; the
+    popup now also has a **Settings** button next to refresh/launch.
+  - Block 32 of `tests/test-scripts.sh` validates the search/keyboard hooks,
+    i18n keys and popup markup.
+- **Future 5 — Shell/menu integration and full settings panel**
+  - `manifest.json` now declares `panel` in `kinds` with
+    `entryPoints.panel: "Settings.qml"` (alongside `bar-widget` and `service`,
+    with `keepLoaded: true`). `omarchy-shell shell summon ltm.workspace-launcher`
+    opens the dedicated settings overlay.
+  - New `Settings.qml` panel: responsive centered `OverlayWindow` card that
+    lists apps for the selected profile (chips when multiple profiles exist),
+    edits an app's `name`, `workspace`, `class` and `matchTitle` via
+    `--update-app`, removes apps with confirmation via `--remove-app`, edits
+    root settings (icon, notifications, launch grace, keybind, default profile)
+    via the new validated `--update-config` CLI flag, reloads the config, and
+    opens the existing guided setup wizard through the shared service.
+  - `Service.qml` registers an `IpcHandler` for target
+    `ltm.workspace-launcher` with `show`, `open`, `settings`, `wizard`, `hide`,
+    `close`, `toggle` and `refresh`, plus `wizardRequestSerial`/`requestWizard()`
+    so the panel can ask the focused bar widget to open its existing wizard.
+    `BarWidget.qml` handles the request and opens the settings panel from the
+    popup's new **Settings** button (with an `omarchy-shell` fallback for
+    replacement bars).
+  - `bin/generate-hypr-rules` gains `--update-config`, reading a JSON root patch
+    (`icon`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile`) from
+    stdin, validating the whole config, backing up with a timestamp and writing
+    atomically; empty `keybind`/`defaultProfile` remove those fields. Conflicts
+    with other action flags and `--profile` are rejected.
+  - CI `qmllint` validation and README validation commands now lint
+    `Settings.qml` too; README documents popup keyboard shortcuts, the settings
+    panel, shell/IPC summon commands, `--update-config` and Hyprland keybind
+    examples.
+  - Blocks 32 and 33 of `tests/test-scripts.sh` validate popup keyboard/search
+    hooks, panel/manifest/IPC/wizard hooks, all i18n keys used in `Settings.qml`
+    and `--update-config` success, backup, field removal, validation errors and
+    flag conflicts.
+  - Final validation (2026-12-24): 33 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` on `BarWidget.qml`, `Service.qml` and
+    `Settings.qml`, `omarchy agent look plugin .`, and offscreen Quickshell
+    harnesses exercising the service IPC/wizard request and the settings panel
+    (load, profile switch, app edit/remove, root update) passed locally.
 
 ### Changed
 
@@ -382,8 +434,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - [x] 1. Declarative settings in the manifest (defaults + schema)
 - [x] 2. Background service (`kind: service` + `keepLoaded`)
 - [x] 3. Live badge/indicator on the bar icon
-- [ ] 4. Searchable popup with keyboard navigation
-- [ ] 5. Shell/menu integration and full settings window
+- [x] 4. Searchable popup with keyboard navigation
+- [x] 5. Shell/menu integration and full settings window
 - [ ] 6. One-command support report (`--support-report`)
 - [ ] 7. Named scenes/presets and safe restore
 - [ ] 8. Reminders/scheduling

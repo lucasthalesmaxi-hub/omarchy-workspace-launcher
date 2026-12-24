@@ -65,6 +65,9 @@ Item {
   property real lastUpdatedAt: 0
   property bool statusStarted: false
   property bool rulesPresent: false
+  // Incremented by requestWizard() (panel/IPC) so the focused bar widget opens
+  // its existing setup wizard in the bar popup.
+  property int wizardRequestSerial: 0
 
   readonly property int totalCount: root.items.length
   readonly property int openCount: root.countStatus("open")
@@ -237,8 +240,45 @@ Item {
     rulesFile.reload()
   }
 
+  function requestWizard() {
+    root.wizardRequestSerial += 1
+  }
+
+  function summonPanel(payloadJson) {
+    if (root.shell && typeof root.shell.summon === "function") {
+      return root.shell.summon(root.pluginId, String(payloadJson || "{}")) === true
+    }
+    return false
+  }
+
+  function hidePanel() {
+    if (root.shell && typeof root.shell.hide === "function") {
+      root.shell.hide(root.pluginId)
+    }
+  }
+
+  function panelOpen() {
+    return !!(root.shell && typeof root.shell.isPluginOpen === "function" && root.shell.isPluginOpen(root.pluginId))
+  }
+
   Component.onCompleted: ServiceLink.register(root)
   Component.onDestruction: ServiceLink.unregister(root)
+
+  IpcHandler {
+    target: "ltm.workspace-launcher"
+
+    function show(): void { root.summonPanel("{}") }
+    function open(): void { root.summonPanel("{}") }
+    function settings(): void { root.summonPanel('{"page":"settings"}') }
+    function wizard(): void { root.requestWizard() }
+    function hide(): void { root.hidePanel() }
+    function close(): void { root.hidePanel() }
+    function toggle(): void {
+      if (root.panelOpen()) root.hidePanel()
+      else root.summonPanel("{}")
+    }
+    function refresh(): void { root.refresh() }
+  }
 
   FileView {
     id: rulesFile

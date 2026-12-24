@@ -24,6 +24,8 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Declarative widget settings:** `manifest.json` exposes `barWidget.defaults` and `barWidget.schema` for `configPath`, `icon`, `tooltip`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile` and advanced JSON `apps`, readable and writable with `omarchy bar set ltm.workspace-launcher ...` and available to Omarchy's settings UI. Explicit widget settings override `workspace-launcher.json`; unset fields keep using the config file.
 - **Live status service (`Service.qml`):** a single `kind: service` instance with `keepLoaded: true` is shared by every monitor/bar widget. It polls `bin/launch-setup --status` every 10 seconds and keeps sanitized per-app statuses, warnings and counters in memory, refreshing immediately after launches, app edits/removals, on popup open when stale and on manual refresh. A widget falls back to its original on-demand status process if the shell cannot provide the service.
 - **Live bar badge and alerts:** the bar icon reflects live state with a `Count` badge (`open/total`), an accent `Dot`, an accent `Highlight`, or `None`, and turns urgent when the config/status is broken, a configured executable is missing or `hyprland` rules have not been generated. The tooltip includes the live `open/total` summary and the alert reason; both are configurable via the `badge` and `alertHighlight` widget settings.
+- **Searchable, keyboard-driven popup:** the popup has a filter field focused on open; `↑`/`↓` move the selection, `Enter` launches the selected app, `1`–`9` quick-launch the first filtered apps, `/` focuses the filter and `Esc` closes the popup (or cancels an edit/removal or closes the wizard).
+- **Settings panel + shell/menu summon:** `Settings.qml` is a `kind: panel` surface summoned with `omarchy-shell shell summon ltm.workspace-launcher` (or `omarchy-shell ltm.workspace-launcher settings|show|toggle|hide|wizard|refresh`). It edits apps and profiles through `--update-app`/`--remove-app`, edits root fields (icon, notify, launch grace, keybind, default profile) through `--update-config`, and can open the existing guided setup wizard.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
 - **In-popup app management:** edit any app's **name**, **workspace** and **window class**, remove an app (with confirmation), force-relaunch an app that is already open, refresh status on demand, and see warnings when an app's **executable is missing** or its **window class is not configured** — every change is saved through the same validation, backup and atomic-write path as the CLI.
 - **Localized (`i18n/`):** ships with English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`), following Omarchy's language live with English as fallback; `bin/launch-setup --lang en|pt|pt-BR|es` overrides notification language.
@@ -264,7 +266,10 @@ When apps are configured, each row in the popup offers inline actions:
 - **Remove** (`✕`) asks for confirmation before deleting the app.
 - **Force relaunch** (`↻`, shown while an app is open) launches it again even if its window is already open or it is inside the launch grace period.
 - **Refresh status** re-queries the per-app status on demand.
+- **Settings** opens the dedicated settings panel (same as `omarchy-shell shell summon ltm.workspace-launcher`).
 - Rows show a warning when an app's **executable is missing** or its **window class is not configured** (so the app cannot be matched to a window by class).
+
+The popup is also keyboard-driven: right-clicking the bar icon focuses the filter field automatically. Type to filter by name, workspace or window class; use `↑`/`↓` to move the highlighted selection, `Enter` to launch the selected app, `1`–`9` to quick-launch the first nine filtered apps, `/` to jump back to the filter, and `Esc` to close the popup (while editing, `Esc` cancels the edit; in the setup wizard it closes the wizard). The selection follows the current filter and mouse clicks select the clicked row before launching it.
 
 Edits and removals are performed by `bin/generate-hypr-rules --update-app INDEX` / `--remove-app INDEX` against the active profile, reusing the same schema validation, timestamped backup and atomic write as every other write. When `profiles` are configured, the active profile is passed automatically.
 
@@ -286,6 +291,17 @@ printf '%s\n' '{"workspace":4}' | "$GEN" --profile Work --update-app 2
 ```
 
 `--update-app` accepts a JSON object with any of `name`, `workspace`, `class`, `classAliases`, `initialClass`, `process`, `matchTitle`, `titleAliases`, `enforceWorkspace` and `enforceTimeoutSeconds`. The whole resulting config is validated before anything is written, and an existing file is backed up first. `--update-app`/`--remove-app` use 1-based indexes into the app list, cannot be combined with other action flags, and refuse to leave a config with no valid apps.
+
+Root-level settings are updated by `bin/generate-hypr-rules --update-config`, which reads a JSON patch from stdin with any of `icon`, `notify`, `launchGraceSeconds` (`0`–`300`), `keybind` and `defaultProfile`. An empty string (or `null`) for `keybind`/`defaultProfile` removes the field. The resulting config is validated with the full schema, the existing file is backed up with a timestamp and the write is atomic; unknown fields or invalid values are rejected without touching the file. `--update-config` cannot be combined with other action flags.
+
+```bash
+# Update root settings from stdin (e.g. from the settings panel)
+printf '%s\n' '{"keybind":"SUPER + SHIFT + W","notify":true,"launchGraceSeconds":20}' \
+  | "$GEN" --update-config
+
+# Remove the keybind
+printf '%s\n' '{"keybind":""}' | "$GEN" --update-config
+```
 
 To force-relaunch an already-open app (bypassing open-window detection and the launch grace period), pass `--force` to `bin/launch-setup` together with `--app`:
 
@@ -459,6 +475,52 @@ omarchy bar set ltm.workspace-launcher badge None
 omarchy bar set ltm.workspace-launcher alertHighlight false --json
 ```
 
+### Settings panel and shell/menu integration
+
+`Settings.qml` is declared as the plugin's `panel` entry point (`kinds` now
+include `bar-widget`, `service` and `panel`; `keepLoaded: true` keeps it warm).
+It is a full-size overlay with a centered card, summoned on demand:
+
+```bash
+# Generic shell summon (payload is optional JSON; pass {"profile":"Work"} to preselect)
+omarchy-shell shell summon ltm.workspace-launcher
+omarchy-shell shell summon ltm.workspace-launcher '{"profile":"Work"}'
+
+# Service IPC target (also works without a bar widget):
+omarchy-shell ltm.workspace-launcher show
+omarchy-shell ltm.workspace-launcher settings
+omarchy-shell ltm.workspace-launcher toggle
+omarchy-shell ltm.workspace-launcher hide
+omarchy-shell ltm.workspace-launcher wizard
+omarchy-shell ltm.workspace-launcher refresh
+```
+
+You can bind it in Hyprland like any other command (for example
+`bind = SUPER, W, exec, omarchy-shell shell summon ltm.workspace-launcher`), or
+add it to your menu/shortcut runner using the same command. The popup's
+**Settings** button also opens the panel.
+
+What the panel edits (always through the validated CLI, with timestamped
+backup and atomic write):
+
+- profile chips (when `profiles` are configured): choose which profile's apps
+  are listed/edited; the selected profile is passed to `--update-app`/
+  `--remove-app` via `--profile`;
+- app list with **Edit** (`--update-app INDEX`, fields `name`, `workspace`,
+  `class`, `matchTitle`) and **Remove** (`--remove-app INDEX`) with
+  confirmation; `Esc` cancels an edit/removal before closing the panel;
+- root settings (`--update-config`): bar icon, notifications on/off, launch
+  grace (`0`–`300`), Hyprland keybind, default profile;
+- **Reload config** re-reads the file; **Open setup wizard** closes the panel
+  and asks the shared service to open the existing guided app picker in the
+  focused bar popup (fallback: a warning if the service is unavailable).
+
+The panel reads `configPath` from the widget's `shell.json` entry when set
+(otherwise `~/.config/omarchy/workspace-launcher.json`) and notes when root
+values are also overridden by widget settings in `shell.json`. It never
+requires the bar widget to be present; the service IPC target
+(`ltm.workspace-launcher`) stays registered while the plugin is enabled.
+
 ### Diagnostics (`--doctor` / `--validate`)
 
 Run a read-only diagnosis of the installation and configuration:
@@ -529,6 +591,7 @@ an error.
 omarchy plugin validate .
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" BarWidget.qml
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Service.qml
+qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Settings.qml
 ./tests/test-scripts.sh
 ```
 
