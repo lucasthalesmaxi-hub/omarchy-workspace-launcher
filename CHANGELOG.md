@@ -13,6 +13,14 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [1.4.0] - 2026-12-24
+
+### Added
+
 - **Future 8 — Daily setup reminders and scheduling**
   - New manifest widget settings `reminder` (`enum`: `Off`, `Once`, `Repeat`;
     default `Off`), `reminderAfterHour` (`integer` 0–23; default `9`) and
@@ -65,7 +73,10 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     37 of `tests/test-scripts.sh` verifies hooks, i18n keys, PlainText parity
     and documentation markers.
 
+
 ### Changed
+
+- New features are optional/backwards-compatible: reminder settings are additive widget settings (default `Off`), `launch-setup` reminder flags are additive, and `schemaVersion: 1` / `configVersion: 1` are unchanged, so existing 1.3.0 configurations keep working without migration.
 
 ### Fixed
 
@@ -573,7 +584,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.0.0...v1.1.0
