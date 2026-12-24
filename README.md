@@ -14,6 +14,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Delayed window matching:** per-app `matchTitle` (exact Hyprland window title), `classAliases`, `initialClass` and `titleAliases` make the same JSON work across X11/Wayland, Flatpak/Snap, Electron and different app versions; optional post-launch `enforceWorkspace` fallback moves windows that appear late or change class/title after mapping.
 - **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config, combining class/title aliases into safe alternation regexes and deduplicating rules shared by profiles.
 - **App autodiscovery (`.desktop`):** `bin/generate-hypr-rules --discover [QUERY]` scans XDG/Flatpak `.desktop` entries and prints their `name`, `command`, `class`, `classSource` and `desktopId` as JSON; `--init [PATH]` writes a ready-to-use config from installed apps. Add `--running` to cross-reference open Hyprland windows (`hyprctl clients -j`) and report each app's `running` state, `observedClasses`, `observedTitles` and matching `windows`.
+- **Templates, preview and sharing:** `--init [PATH] --template work|gaming|minimal` starts from a bundled preset in `examples/templates/`; `--preview` / `--dry-run` prints generated Lua rules without writing files or backups; `--export [PROFILE]` and `--import PATH` share or restore validated configurations with automatic backup.
 - **Installation diagnostics (`--doctor` / `--validate`):** `bin/generate-hypr-rules --doctor` checks the config file, schema, app executables, duplicate/invalid workspaces and selectors (`class`, `classAliases`, `initialClass`, `matchTitle`, `titleAliases`), `bin/*` permissions, external tools (`hyprctl`, `uwsm-app`, `notify-send`, `luac`), and whether `workspace-launcher.lua` exists and is loaded by `~/.config/hypr/hyprland.lua`. Supports `--json`, never writes or reloads Hyprland, and exits `1` when errors are found.
 - **Visual setup wizard in the popup:** when no apps are configured, the popup's **Visual setup wizard** button scans installed apps, lets you search and select them, then reorder the selection and choose each app's workspace before saving `workspace-launcher.json` through `--init --from-json --force` (with the same automatic backup and validation as the CLI). Success and errors are shown directly in the popup.
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
@@ -68,6 +69,55 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    ```
 
    Each entry then includes `running`, `observedClasses` (window `class` and `initialClass` values), `observedTitles` (window `title` and `initialTitle` values) and the matching `windows` objects. Use those observed values to fill `class`, `classAliases`, `initialClass`, `matchTitle` or `titleAliases`. `--running` requires `--discover` and exits with code `1` if `hyprctl` is unavailable or its output is invalid.
+
+   #### Templates, preview and export/import
+
+   Start from a bundled template instead of an empty file:
+
+   ```bash
+   "$GEN" --init --template work
+   "$GEN" --init ~/.config/omarchy/minimal.json --template minimal
+   "$GEN" --init ~/.config/omarchy/gaming.json --template gaming --force
+   ```
+
+   | Template | Icon | Apps (sequential workspaces) | Notes |
+   | --- | --- | --- | --- |
+   | `work` | `󰈙` | Google Chrome (1), Slack (2), Visual Studio Code (3) | Notifications enabled, 20s launch grace period |
+   | `gaming` | `󰊗` | Steam (1), Discord (2), OBS Studio (3), qBittorrent (4) | Notifications enabled, 20s launch grace period |
+   | `minimal` | `󰊗` | Firefox (1), Alacritty (2) | Notifications disabled, 20s launch grace period |
+
+   The preset files live in `examples/templates/<name>.json` and use ordinary commands/classes as starting points; edit them for the apps actually installed, or use `--init --apps ...`, `--discover`, or the visual setup wizard to build a config from what is installed. Templates are validated with the same schema before writing, refuse to overwrite an existing file unless `--force` is passed, and create the usual timestamped backup when overwriting. `--template` requires `--init` and cannot be combined with `--apps` or `--from-json`.
+
+   Preview generated rules without writing or touching any file:
+
+   ```bash
+   "$GEN" --preview
+   "$GEN" --config ~/.config/omarchy/work.json --preview --profile Work
+   "$GEN" --write --dry-run > /tmp/workspace-launcher.lua
+   ```
+
+   `--preview` and `--dry-run` are aliases. They print the validated Lua rules to stdout, never write `workspace-launcher.lua`, and never create backups — even when `--write` is also passed. Without either flag, omitting `--write` already prints rules to stdout; `--preview` makes the read-only intent explicit.
+
+   Export and import validated configurations:
+
+   ```bash
+   # Export the entire active config (stdout, JSON)
+   "$GEN" --export > ~/workspace-launcher-full.json
+
+   # Export one profile as a standalone config (profile icon overrides root icon)
+   "$GEN" --export Work > ~/work-profile.json
+
+   # Validate and import into the default config path, backing up the current file
+   "$GEN" --import ~/work-profile.json
+
+   # Import into a custom destination path
+   "$GEN" --config ~/.config/omarchy/imported.json --import ~/work-profile.json
+
+   # Or read the imported JSON from stdin
+   "$GEN" --import - < ~/work-profile.json
+   ```
+
+   `--export [PROFILE]` prints pretty JSON to stdout; with `PROFILE`, the exported file contains that profile's apps and icon plus the shared root settings (`notify`, `launchGraceSeconds`, `keybind`, ...) and omits `profiles`/`defaultProfile`, so it is itself a ready-to-use config. `--import PATH` validates JSON and schema (including duplicate/invalid workspaces and selectors) before touching the destination. Valid input is written atomically to `--config` (default `~/.config/omarchy/workspace-launcher.json`); an existing file is backed up as `<PATH>.bak.<timestamp_ns>` first. Invalid JSON, schema errors, or a missing import file exit with code `1` and leave the existing config and backups unchanged. `--import` and `--export` cannot be combined with other action flags.
 
 2. Edit `~/.config/omarchy/workspace-launcher.json` (all fields below are optional except `apps` entries):
 

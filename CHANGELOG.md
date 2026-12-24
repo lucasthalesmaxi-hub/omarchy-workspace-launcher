@@ -86,6 +86,33 @@ and this project uses semantic versioning.
   - Final validation (2026-12-23): 22 test blocks in `tests/test-scripts.sh`,
     `omarchy plugin validate .`, `qmllint` and `--doctor` on the real installed
     plugin config passed without errors.
+- **Improvement 4 — Templates, presets and preview**
+  - New bundled templates in `examples/templates/work.json`,
+    `gaming.json` and `minimal.json` with sequential workspaces, available via
+    `bin/generate-hypr-rules --init [PATH] --template work|gaming|minimal`.
+  - Template files are validated with the full config schema before writing,
+    refuse to overwrite without `--force`, create the usual timestamped backup
+    when overwriting and share the atomic write path used by `--init`.
+  - New `--preview` / `--dry-run` flags print generated Lua rules to stdout
+    without creating or modifying files or backups, even when combined with
+    `--write`.
+  - New `--export [PROFILE]` prints the validated config JSON to stdout; with a
+    profile name it exports that profile as a standalone config (profile apps
+    and icon plus shared root settings, without `profiles`/`defaultProfile`).
+  - New `--import PATH` (or `-` for stdin) validates JSON and the full config
+    schema before writing to `--config`, backs up an existing destination as
+    `<PATH>.bak.<timestamp_ns>` and leaves the destination untouched on invalid
+    input. Action flag conflicts are rejected for `--template`, `--preview`,
+    `--export` and `--import`.
+  - Automated tests in block 23 of `tests/test-scripts.sh` covering template
+    generation/valid Lua output, template overwrite refusal and backup,
+    preview/dry-run leaving existing rules and backups untouched, profile
+    export, import with backup, stdin import, default destination, invalid
+    JSON/schema/missing source rejection and action flag conflicts.
+  - Documentation of templates, preview and export/import in `README.md`.
+  - Final validation (2026-12-23): 23 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` and `--doctor` on the real installed
+    plugin config passed without errors.
 
 ### Changed
 
@@ -105,7 +132,7 @@ and this project uses semantic versioning.
 - [x] 1. Visual setup wizard in the popup
 - [x] 2. Diagnostics command `--doctor` / `--validate`
 - [x] 3. Flexible window matching per application
-- [ ] 4. Templates, presets and preview
+- [x] 4. Templates, presets and preview
 - [ ] 5. CI with GitHub Actions
 - [ ] 6. Versioning, changelog and releases
 - [ ] 7. More languages

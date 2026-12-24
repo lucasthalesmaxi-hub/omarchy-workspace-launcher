@@ -1228,4 +1228,194 @@ grep -Fq -- 'dispatch movetoworkspacesilent 6,address:0xaaa' "$MOCK_HYPRCTL_LOG"
 MOCK_CLIENTS='[{"address":"0xbbb","class":"Changed","initialClass":"initial.Class","title":"x","workspace":{"id":1,"name":"1"}}]' "$LAUNCH" --enforce-worker --worker-class "" --worker-class-aliases '[]' --worker-initial-class "initial.Class" --worker-title "" --worker-title-aliases '[]' --worker-workspace 7 --worker-timeout 1 --worker-existing ""
 grep -Fq -- 'dispatch movetoworkspacesilent 7,address:0xbbb' "$MOCK_HYPRCTL_LOG"
 
+echo "23) Test templates, preview/dry-run and export/import"
+for tpl in work gaming minimal; do
+  TPL_CFG="$TMP/template-$tpl.json"
+  "$GEN" --init "$TPL_CFG" --template "$tpl" >/dev/null
+  jq -e . "$TPL_CFG" >/dev/null
+  jq -e '(.apps | length) > 0 and ([.apps[].workspace] == [range(1; (.apps | length) + 1)])' "$TPL_CFG" >/dev/null
+  TPL_RULES="$("$GEN" --config "$TPL_CFG")"
+  printf '%s\n' "$TPL_RULES" >"$TMP/template-$tpl.lua"
+  luac -p "$TMP/template-$tpl.lua"
+done
+jq -e '(.apps | length) == 3 and .apps[0].name == "Google Chrome" and .apps[2].workspace == 3' "$TMP/template-work.json" >/dev/null
+jq -e '(.apps | length) == 4 and .apps[0].name == "Steam" and .apps[3].workspace == 4' "$TMP/template-gaming.json" >/dev/null
+jq -e '(.apps | length) == 2 and .notify == false and .apps[1].workspace == 2' "$TMP/template-minimal.json" >/dev/null
+cp "$TMP/template-minimal.json" "$TMP/template-minimal-before.json"
+if "$GEN" --init "$TMP/template-minimal.json" --template gaming >/dev/null 2>&1; then
+  echo "expected --template to refuse overwriting without --force" >&2
+  exit 1
+fi
+cmp -s "$TMP/template-minimal.json" "$TMP/template-minimal-before.json"
+"$GEN" --init "$TMP/template-minimal.json" --template gaming --force >/dev/null
+jq -e '(.apps | length) == 4' "$TMP/template-minimal.json" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'template-minimal.json.bak.*' | wc -l)" -eq 1
+TPL_BACKUP="$(find "$TMP" -maxdepth 1 -name 'template-minimal.json.bak.*' | head -n 1)"
+cmp -s "$TPL_BACKUP" "$TMP/template-minimal-before.json"
+if "$GEN" --init "$TMP/never-template.json" --template does-not-exist >/dev/null 2>&1; then
+  echo "expected unknown --template to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/never-template.json"
+if "$GEN" --template work >/dev/null 2>&1; then
+  echo "expected --template without --init to fail" >&2
+  exit 1
+fi
+if "$GEN" --init "$TMP/never-template.json" --template work --apps "x" >/dev/null 2>&1; then
+  echo "expected --template with --apps to fail" >&2
+  exit 1
+fi
+if "$GEN" --init "$TMP/never-template.json" --template work --from-json >/dev/null 2>&1 <<<'{}'; then
+  echo "expected --template with --from-json to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/never-template.json"
+
+cat >"$TMP/preview.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    { "name": "Preview App", "command": ["/bin/true"], "class": "preview.App", "workspace": 2 }
+  ]
+}
+EOF
+"$GEN" --config "$TMP/preview.json" --preview >"$TMP/preview.lua"
+grep -Fq 'o.window({ class = "^preview\\.App$" }, { workspace = "2 silent" })' "$TMP/preview.lua"
+luac -p "$TMP/preview.lua"
+PREVIEW_DIR="$TMP/preview-dir"
+mkdir -p "$PREVIEW_DIR"
+printf '%s\n' '-- existing rules' >"$PREVIEW_DIR/workspace-launcher.lua"
+cp "$PREVIEW_DIR/workspace-launcher.lua" "$TMP/preview-rules-before.lua"
+"$GEN" --config "$TMP/preview.json" --write "$PREVIEW_DIR/workspace-launcher.lua" --preview >"$TMP/preview-write.lua"
+cmp -s "$TMP/preview.lua" "$TMP/preview-write.lua"
+cmp -s "$PREVIEW_DIR/workspace-launcher.lua" "$TMP/preview-rules-before.lua"
+test "$(find "$PREVIEW_DIR" -maxdepth 1 -name '*.bak.*' | wc -l)" -eq 0
+"$GEN" --config "$TMP/preview.json" --write "$PREVIEW_DIR/new-rules.lua" --dry-run >"$TMP/dry-run.lua"
+cmp -s "$TMP/preview.lua" "$TMP/dry-run.lua"
+test ! -e "$PREVIEW_DIR/new-rules.lua"
+if "$GEN" --config "$TMP/preview.json" --preview --init "$TMP/preview-never.json" >/dev/null 2>&1; then
+  echo "expected --preview with --init to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$TMP/preview.json" --preview --discover "chrome" >/dev/null 2>&1; then
+  echo "expected --preview with --discover to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/preview-never.json"
+
+cat >"$TMP/export-source.json" <<'EOF'
+{
+  "icon": "root.icon",
+  "notify": false,
+  "launchGraceSeconds": 15,
+  "keybind": "SUPER + SHIFT + W",
+  "defaultProfile": "Work",
+  "profiles": [
+    {
+      "name": "Work",
+      "icon": "work.icon",
+      "apps": [
+        {
+          "name": "Work One",
+          "command": ["/bin/true"],
+          "class": "work.One",
+          "classAliases": ["work.Alt"],
+          "workspace": 1
+        },
+        {
+          "name": "Work Two",
+          "command": ["/bin/true"],
+          "class": "work.Two",
+          "initialClass": "work.Init",
+          "workspace": 2
+        }
+      ]
+    },
+    {
+      "name": "Play",
+      "apps": [
+        {
+          "name": "Play One",
+          "command": ["/bin/true"],
+          "class": "play.One",
+          "workspace": 5
+        }
+      ]
+    }
+  ]
+}
+EOF
+EXPORT_ALL="$("$GEN" --config "$TMP/export-source.json" --export)"
+jq -e '(.profiles | length) == 2 and .defaultProfile == "Work"' <<<"$EXPORT_ALL" >/dev/null
+EXPORT_WORK="$("$GEN" --config "$TMP/export-source.json" --export Work)"
+jq -e '.icon == "work.icon" and .notify == false and .launchGraceSeconds == 15 and .keybind == "SUPER + SHIFT + W" and (has("profiles") | not) and (has("defaultProfile") | not) and (.apps | length) == 2 and .apps[0].classAliases == ["work.Alt"] and .apps[1].initialClass == "work.Init"' <<<"$EXPORT_WORK" >/dev/null
+EXPORT_PLAY="$("$GEN" --config "$TMP/export-source.json" --export Play)"
+jq -e '.icon == "root.icon" and (.apps | length) == 1 and .apps[0].name == "Play One" and .apps[0].workspace == 5' <<<"$EXPORT_PLAY" >/dev/null
+if "$GEN" --config "$TMP/export-source.json" --export Missing >/dev/null 2>&1; then
+  echo "expected --export of unknown profile to fail" >&2
+  exit 1
+fi
+printf '%s\n' "$EXPORT_WORK" >"$TMP/export-work.json"
+printf '%s\n' "$EXPORT_PLAY" >"$TMP/export-play.json"
+EXPORTED_RULES="$("$GEN" --config "$TMP/export-work.json")"
+grep -Fq 'o.window({ class = "^(work\\.One|work\\.Alt)$" }, { workspace = "1 silent" })' <<<"$EXPORTED_RULES"
+grep -Fq 'o.window({ class = "^(work\\.Two|work\\.Init)$" }, { workspace = "2 silent" })' <<<"$EXPORTED_RULES"
+printf '%s\n' "$EXPORTED_RULES" >"$TMP/export-work.lua"
+luac -p "$TMP/export-work.lua"
+
+IMPORT_DEST="$TMP/import-dest.json"
+printf '%s\n' '{"notify":true,"apps":[{"name":"Old App","command":["/bin/true"],"class":"old.App","workspace":1}]}' >"$IMPORT_DEST"
+cp "$IMPORT_DEST" "$TMP/import-old.json"
+"$GEN" --config "$IMPORT_DEST" --import "$TMP/export-work.json" >/dev/null
+jq -e '.icon == "work.icon" and (.apps | length) == 2 and .apps[0].name == "Work One"' "$IMPORT_DEST" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'import-dest.json.bak.*' | wc -l)" -eq 1
+IMPORT_BACKUP="$(find "$TMP" -maxdepth 1 -name 'import-dest.json.bak.*' | head -n 1)"
+cmp -s "$IMPORT_BACKUP" "$TMP/import-old.json"
+"$GEN" --config "$TMP/import-profiles.json" --import "$TMP/export-source.json" >/dev/null
+jq -e '(.profiles | length) == 2 and .defaultProfile == "Work"' "$TMP/import-profiles.json" >/dev/null
+printf '%s\n' "$EXPORT_PLAY" | "$GEN" --config "$TMP/import-stdin.json" --import - >/dev/null
+jq -e '.apps[0].name == "Play One"' "$TMP/import-stdin.json" >/dev/null
+XDG_CONFIG_HOME="$TMP/import-default-cfg" "$GEN" --import "$TMP/export-work.json" >/dev/null
+test -f "$TMP/import-default-cfg/omarchy/workspace-launcher.json"
+jq -e '.apps[0].name == "Work One"' "$TMP/import-default-cfg/omarchy/workspace-launcher.json" >/dev/null
+
+cp "$IMPORT_DEST" "$TMP/import-preserve.json"
+printf '{"apps": [' >"$TMP/import-invalid.json"
+IMPORT_BAK_COUNT="$(find "$TMP" -maxdepth 1 -name 'import-dest.json.bak.*' | wc -l)"
+if "$GEN" --config "$IMPORT_DEST" --import "$TMP/import-invalid.json" >/dev/null 2>&1; then
+  echo "expected --import of invalid JSON to fail" >&2
+  exit 1
+fi
+cmp -s "$IMPORT_DEST" "$TMP/import-preserve.json"
+test "$(find "$TMP" -maxdepth 1 -name 'import-dest.json.bak.*' | wc -l)" -eq "$IMPORT_BAK_COUNT"
+cat >"$TMP/import-bad-schema.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    { "name": "Duplicate One", "command": ["/bin/true"], "class": "dup.App", "workspace": 1 },
+    { "name": "Duplicate Two", "command": ["/bin/true"], "class": "dup.App", "workspace": 1 }
+  ]
+}
+EOF
+if "$GEN" --config "$IMPORT_DEST" --import "$TMP/import-bad-schema.json" >/dev/null 2>&1; then
+  echo "expected --import of invalid schema to fail" >&2
+  exit 1
+fi
+cmp -s "$IMPORT_DEST" "$TMP/import-preserve.json"
+test "$(find "$TMP" -maxdepth 1 -name 'import-dest.json.bak.*' | wc -l)" -eq "$IMPORT_BAK_COUNT"
+if "$GEN" --config "$TMP/import-never.json" --import "$TMP/no-such-import.json" >/dev/null 2>&1; then
+  echo "expected --import of missing file to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/import-never.json"
+if "$GEN" --config "$IMPORT_DEST" --import "$TMP/export-work.json" --preview >/dev/null 2>&1; then
+  echo "expected --import with --preview to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$TMP/export-source.json" --export Work --write "$TMP/export-never.lua" >/dev/null 2>&1; then
+  echo "expected --export with --write to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/export-never.lua"
+
 echo "All tests passed."

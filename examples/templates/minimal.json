@@ -1,0 +1,19 @@
+{
+  "icon": "󰊗",
+  "notify": false,
+  "launchGraceSeconds": 20,
+  "apps": [
+    {
+      "name": "Firefox",
+      "command": ["/usr/bin/firefox"],
+      "class": "firefox",
+      "workspace": 1
+    },
+    {
+      "name": "Alacritty",
+      "command": ["/usr/bin/alacritty"],
+      "class": "Alacritty",
+      "workspace": 2
+    }
+  ]
+}

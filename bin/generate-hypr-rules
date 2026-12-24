@@ -47,6 +47,7 @@ def config_home() -> Path:
 
 DEFAULT_CONFIG = config_home() / "omarchy" / "workspace-launcher.json"
 DEFAULT_OUTPUT = config_home() / "hypr" / "workspace-launcher.lua"
+TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "examples" / "templates"
 
 
 def lua_escape(value: str) -> str:
@@ -879,6 +880,32 @@ def write_init_config(dest: Path, apps_query: str | None, force: bool) -> None:
     write_config_destination(dest, config, force)
 
 
+def template_path(name: str) -> Path:
+    clean_name = name.strip()
+    if not clean_name or not re.fullmatch(r"[A-Za-z0-9_-]+", clean_name):
+        raise ValueError("invalid template name")
+    path = TEMPLATES_DIR / f"{clean_name}.json"
+    if not path.is_file():
+        try:
+            available = sorted(item.stem for item in TEMPLATES_DIR.iterdir() if item.suffix == ".json")
+        except OSError:
+            available = []
+        hint = ", ".join(available) if available else "none"
+        raise ValueError(f"unknown template: {clean_name} (available: {hint})")
+    return path
+
+
+def write_init_config_from_template(dest: Path, name: str, force: bool) -> None:
+    if str(dest) == "" or str(dest) == ".":
+        raise ValueError("invalid --init path")
+    path = template_path(name)
+    if path.stat().st_size > MAX_CONFIG_BYTES:
+        raise ValueError("template file is too large")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    validate_full_config(data)
+    write_config_destination(dest, data, force)
+
+
 def add_doctor_check(
     checks: list[dict],
     name: str,
@@ -1207,6 +1234,74 @@ def doctor_diagnose_config(
             )
 
 
+def validate_full_config(data: object) -> None:
+    """Validate a complete workspace-launcher config without touching the system."""
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    raw_apps = data.get("apps")
+    if isinstance(raw_apps, list) and len(raw_apps) > MAX_APPS:
+        raise ValueError(f"too many 'apps' entries (max {MAX_APPS})")
+    raw_profiles = data.get("profiles")
+    if isinstance(raw_profiles, list):
+        if len(raw_profiles) > MAX_PROFILES:
+            raise ValueError(f"too many 'profiles' entries (max {MAX_PROFILES})")
+        for entry in raw_profiles:
+            if isinstance(entry, dict):
+                profile_apps = entry.get("apps")
+                if isinstance(profile_apps, list) and len(profile_apps) > MAX_APPS:
+                    raise ValueError(f"too many profile 'apps' entries (max {MAX_APPS})")
+    checks: list[dict] = []
+    executable_targets: list[tuple[str, str]] = []
+    doctor_diagnose_config(data, checks, executable_targets)
+    errors = [item["message"] for item in checks if item["status"] == "error"]
+    if errors:
+        message = "; ".join(errors[:3])
+        if len(errors) > 3:
+            message += f" (+{len(errors) - 3} more)"
+        raise ValueError(message)
+
+
+def load_json_config_file(path: Path) -> object:
+    if not path.is_file():
+        raise ValueError(f"config file not found: {path}")
+    if path.stat().st_size > MAX_CONFIG_BYTES:
+        raise ValueError("config file is too large")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_import_data(source: str) -> object:
+    if source == "-":
+        raw = sys.stdin.read(MAX_CONFIG_BYTES + 1)
+        if len(raw) > MAX_CONFIG_BYTES:
+            raise ValueError("config input is too large")
+        return json.loads(raw)
+    return load_json_config_file(Path(source).expanduser())
+
+
+def export_profile_config(data: dict, profile_name: str) -> dict:
+    profiles = data.get("profiles")
+    wanted = profile_name.strip()
+    if not wanted or not isinstance(profiles, list):
+        raise ValueError(f"profile not found: {comment_text(profile_name)}")
+    selected = None
+    for entry in profiles:
+        if isinstance(entry, dict) and strict_profile_name(entry.get("name")) == wanted:
+            selected = entry
+            break
+    if selected is None:
+        raise ValueError(f"profile not found: {comment_text(wanted)}")
+    exported: dict = {}
+    for key, value in data.items():
+        if key in ("profiles", "defaultProfile", "apps"):
+            continue
+        exported[key] = value
+    icon = selected.get("icon")
+    if isinstance(icon, str) and icon:
+        exported["icon"] = icon
+    exported["apps"] = selected.get("apps", [])
+    return exported
+
+
 def doctor_check_bin_permissions(checks: list[dict]) -> None:
     bin_dir = Path(__file__).resolve().parent
     if not bin_dir.is_dir():
@@ -1426,6 +1521,34 @@ def main() -> int:
         action="store_true",
         help="With --init: read, validate and write a workspace-launcher JSON config from stdin",
     )
+    parser.add_argument(
+        "--template",
+        default=None,
+        metavar="NAME",
+        help="With --init: create the config from a bundled template (work, gaming, minimal)",
+    )
+    parser.add_argument(
+        "--import",
+        dest="import_path",
+        default=None,
+        metavar="PATH",
+        help="Validate a workspace-launcher JSON file and import it into --config, backing up the existing file",
+    )
+    parser.add_argument(
+        "--export",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PROFILE",
+        help="Print --config JSON to stdout; with PROFILE, export that profile as a standalone config",
+    )
+    parser.add_argument(
+        "--preview",
+        "--dry-run",
+        dest="preview",
+        action="store_true",
+        help="Print generated Lua rules to stdout without writing files or creating backups (even with --write)",
+    )
     parser.add_argument("--force", action="store_true", help="With --init: overwrite existing PATH after a timestamped backup")
     parser.add_argument("--bind", default=None, metavar="KEYBIND", help="Override the root JSON 'keybind' for generated Lua rules")
     parser.add_argument(
@@ -1452,6 +1575,10 @@ def main() -> int:
                 or args.bind is not None
                 or args.profile is not None
                 or args.force
+                or args.template is not None
+                or args.import_path is not None
+                or args.export is not None
+                or args.preview
             )
             if conflicting:
                 raise ValueError("--doctor/--validate cannot be combined with other action flags")
@@ -1461,6 +1588,65 @@ def main() -> int:
             else:
                 print_doctor_human(report)
             return 0 if report["ok"] else 1
+        if args.template is not None:
+            if args.init is None:
+                raise ValueError("--template requires --init")
+            if args.from_json:
+                raise ValueError("--template cannot be used together with --from-json")
+            if args.apps is not None:
+                raise ValueError("--template cannot be used together with --apps")
+        if args.import_path is not None:
+            conflicting = (
+                args.init is not None
+                or args.from_json
+                or args.apps is not None
+                or args.discover is not None
+                or args.running
+                or args.write is not None
+                or args.bind is not None
+                or args.profile is not None
+                or args.force
+                or args.template is not None
+                or args.export is not None
+                or args.preview
+            )
+            if conflicting:
+                raise ValueError("--import cannot be combined with other action flags")
+            data = load_import_data(args.import_path)
+            validate_full_config(data)
+            write_config_destination(args.config.expanduser(), data, True)
+            return 0
+        if args.export is not None:
+            conflicting = (
+                args.init is not None
+                or args.from_json
+                or args.apps is not None
+                or args.discover is not None
+                or args.running
+                or args.write is not None
+                or args.bind is not None
+                or args.profile is not None
+                or args.force
+                or args.template is not None
+                or args.import_path is not None
+                or args.preview
+            )
+            if conflicting:
+                raise ValueError("--export cannot be combined with other action flags")
+            data = load_json_config_file(args.config.expanduser())
+            validate_full_config(data)
+            exported = export_profile_config(data, args.export) if args.export else data
+            print(json.dumps(exported, indent=2, ensure_ascii=False))
+            return 0
+        if args.preview and (
+            args.init is not None
+            or args.discover is not None
+            or args.running
+            or args.from_json
+            or args.apps is not None
+            or args.template is not None
+        ):
+            raise ValueError("--preview/--dry-run cannot be combined with other action flags")
         if args.from_json:
             if args.init is None:
                 raise ValueError("--from-json requires --init")
@@ -1478,7 +1664,9 @@ def main() -> int:
             return 0
         if args.init is not None:
             dest = Path(args.init).expanduser()
-            if args.from_json:
+            if args.template is not None:
+                write_init_config_from_template(dest, args.template, args.force)
+            elif args.from_json:
                 raw = sys.stdin.read(MAX_CONFIG_BYTES + 1)
                 if len(raw) > MAX_CONFIG_BYTES:
                     raise ValueError("config input is too large")
@@ -1496,7 +1684,7 @@ def main() -> int:
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    if args.write is None:
+    if args.write is None or args.preview:
         print(lua_text, end="")
         return 0
 

@@ -1,0 +1,31 @@
+{
+  "icon": "󰊗",
+  "notify": true,
+  "launchGraceSeconds": 20,
+  "apps": [
+    {
+      "name": "Steam",
+      "command": ["/usr/bin/steam"],
+      "class": "steam",
+      "workspace": 1
+    },
+    {
+      "name": "Discord",
+      "command": ["/usr/bin/discord"],
+      "class": "discord",
+      "workspace": 2
+    },
+    {
+      "name": "OBS Studio",
+      "command": ["/usr/bin/obs"],
+      "class": "obs",
+      "workspace": 3
+    },
+    {
+      "name": "qBittorrent",
+      "command": ["/usr/bin/qbittorrent"],
+      "class": "org.qbittorrent.qBittorrent",
+      "workspace": 4
+    }
+  ]
+}

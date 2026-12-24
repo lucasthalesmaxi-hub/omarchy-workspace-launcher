@@ -1,0 +1,25 @@
+{
+  "icon": "󰈙",
+  "notify": true,
+  "launchGraceSeconds": 20,
+  "apps": [
+    {
+      "name": "Google Chrome",
+      "command": ["/usr/bin/google-chrome-stable"],
+      "class": "google-chrome",
+      "workspace": 1
+    },
+    {
+      "name": "Slack",
+      "command": ["/usr/bin/slack"],
+      "class": "Slack",
+      "workspace": 2
+    },
+    {
+      "name": "Visual Studio Code",
+      "command": ["/usr/bin/code"],
+      "class": "code",
+      "workspace": 3
+    }
+  ]
+}
