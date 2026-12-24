@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as QQC
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -53,6 +54,29 @@ BarWidget {
   property string configIcon: ""
   property bool popupOpen: false
   property bool statusRefreshPending: false
+  property bool wizardOpen: false
+  property string wizardStage: "select"
+  property bool wizardDiscovering: false
+  property bool wizardSaving: false
+  property string wizardQuery: ""
+  property string wizardError: ""
+  property string wizardNotice: ""
+  property var wizardCatalog: []
+  property var wizardSelection: []
+  property bool wizardDiscoverPending: false
+  property string wizardDiscoverStdout: ""
+  property string wizardDiscoverStderr: ""
+  property int wizardDiscoverExit: -1
+  property bool wizardDiscoverStdoutDone: false
+  property bool wizardDiscoverStderrDone: false
+  property bool wizardDiscoverStarted: false
+  property string wizardSavePayload: ""
+  property string wizardSaveStdout: ""
+  property string wizardSaveStderr: ""
+  property int wizardSaveExit: -1
+  property bool wizardSaveStdoutDone: false
+  property bool wizardSaveStderrDone: false
+  property bool wizardSaveStarted: false
 
   readonly property string activeProfileName: {
     if (root.profiles.length === 0) return ""
@@ -77,6 +101,31 @@ BarWidget {
       return profile && profile.apps ? profile.apps : []
     }
     return root.rootApps
+  }
+
+  readonly property var wizardFilteredApps: {
+    var apps = root.wizardCatalog
+    if (!Array.isArray(apps)) return []
+    var query = String(root.wizardQuery || "").trim().toLowerCase()
+    var terms = query !== "" ? query.split(/\s+/) : []
+    var out = []
+    for (var i = 0; i < apps.length && out.length < 200; i++) {
+      var app = apps[i]
+      if (!app) continue
+      if (terms.length > 0) {
+        var haystack = (app.name + " " + app.desktopId + " " + app.winClass).toLowerCase()
+        var matches = true
+        for (var t = 0; t < terms.length; t++) {
+          if (haystack.indexOf(terms[t]) === -1) {
+            matches = false
+            break
+          }
+        }
+        if (!matches) continue
+      }
+      out.push(app)
+    }
+    return out
   }
 
   readonly property string iconGlyph: {
@@ -339,6 +388,279 @@ BarWidget {
     configReloadTimer.restart()
   }
 
+  function parseDiscoveredApps(raw) {
+    var data
+    try {
+      data = JSON.parse(String(raw || "[]"))
+    } catch (e) {
+      return null
+    }
+    if (!Array.isArray(data)) return null
+    var clean = []
+    for (var i = 0; i < data.length && clean.length < 2048; i++) {
+      var item = data[i]
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue
+      var desktopId = typeof item.desktopId === "string" ? item.desktopId.trim() : ""
+      var name = typeof item.name === "string" ? item.name.trim().slice(0, root.maxNameLength) : ""
+      var winClass = typeof item["class"] === "string" ? item["class"].trim().slice(0, 120) : ""
+      if (desktopId === "" || name === "" || winClass === "" || !root.validCommand(item.command)) continue
+      if (/[\u0000-\u001f\u007f]/.test(desktopId) || /[\u0000-\u001f\u007f]/.test(name) || /[\u0000-\u001f\u007f]/.test(winClass)) continue
+      clean.push({
+        desktopId: desktopId.slice(0, 200),
+        name: name,
+        winClass: winClass,
+        command: item.command.slice()
+      })
+    }
+    return clean
+  }
+
+  function resetWizardDiscoveryState() {
+    root.wizardDiscoverStdout = ""
+    root.wizardDiscoverStderr = ""
+    root.wizardDiscoverExit = -1
+    root.wizardDiscoverStdoutDone = false
+    root.wizardDiscoverStderrDone = false
+    root.wizardDiscoverStarted = false
+  }
+
+  function startWizardDiscovery() {
+    if (!root.generatorScript) return
+    if (wizardDiscoverProcess.running) {
+      root.wizardDiscoverPending = true
+      return
+    }
+    root.wizardDiscovering = true
+    root.wizardError = ""
+    root.wizardCatalog = []
+    root.wizardSelection = []
+    root.wizardQuery = ""
+    if (typeof wizardSearchField !== "undefined" && wizardSearchField) wizardSearchField.text = ""
+    root.resetWizardDiscoveryState()
+    wizardDiscoverProcess.command = [root.generatorScript, "--discover"]
+    wizardDiscoverProcess.running = true
+  }
+
+  function finishWizardDiscovery() {
+    if (root.wizardDiscoverExit === -1 || !root.wizardDiscoverStdoutDone || !root.wizardDiscoverStderrDone) return
+    var code = root.wizardDiscoverExit
+    var stdout = root.wizardDiscoverStdout
+    var stderr = root.wizardDiscoverStderr
+    root.resetWizardDiscoveryState()
+    root.wizardDiscovering = false
+    if (root.wizardDiscoverPending) {
+      root.wizardDiscoverPending = false
+      root.startWizardDiscovery()
+      return
+    }
+    if (!root.wizardOpen) return
+    if (code !== 0) {
+      var detail = String(stderr || "").replace(/\s+/g, " ").trim().slice(0, 180)
+      root.wizardError = strings.t("wizard.errorDiscovery") + (detail !== "" ? " (" + detail + ")" : "")
+      return
+    }
+    var parsed = root.parseDiscoveredApps(stdout)
+    if (parsed === null) {
+      root.wizardError = strings.t("wizard.errorDiscovery")
+      return
+    }
+    root.wizardCatalog = parsed
+  }
+
+  function openWizard() {
+    if (!root.bar) return
+    root.wizardOpen = true
+    root.wizardStage = "select"
+    root.wizardError = ""
+    root.wizardNotice = ""
+    root.startWizardDiscovery()
+  }
+
+  function closeWizard() {
+    root.wizardOpen = false
+    root.wizardStage = "select"
+    root.wizardError = ""
+    root.wizardQuery = ""
+    if (typeof wizardSearchField !== "undefined" && wizardSearchField) wizardSearchField.text = ""
+  }
+
+  function wizardSelectedEntry(desktopId) {
+    var key = String(desktopId || "")
+    for (var i = 0; i < root.wizardSelection.length; i++) {
+      if (root.wizardSelection[i].desktopId === key) return root.wizardSelection[i]
+    }
+    return null
+  }
+
+  function wizardAppById(desktopId) {
+    var key = String(desktopId || "")
+    for (var i = 0; i < root.wizardCatalog.length; i++) {
+      if (root.wizardCatalog[i].desktopId === key) return root.wizardCatalog[i]
+    }
+    return null
+  }
+
+  function wizardToggleApp(desktopId) {
+    if (root.wizardSaving) return
+    var key = String(desktopId || "")
+    if (key === "") return
+    var next = []
+    var removed = false
+    var maxWorkspace = 0
+    for (var i = 0; i < root.wizardSelection.length; i++) {
+      var entry = root.wizardSelection[i]
+      if (entry.desktopId === key) {
+        removed = true
+        continue
+      }
+      var ws = Number(entry.workspace) || 1
+      if (ws > maxWorkspace) maxWorkspace = ws
+      next.push({ desktopId: entry.desktopId, workspace: ws })
+    }
+    if (!removed) {
+      if (next.length >= root.maxApps) return
+      next.push({ desktopId: key, workspace: Math.min(9999, maxWorkspace + 1) })
+    }
+    root.wizardSelection = next
+    root.wizardError = ""
+  }
+
+  function wizardAdjustWorkspace(desktopId, delta) {
+    if (root.wizardSaving) return
+    var key = String(desktopId || "")
+    var next = []
+    for (var i = 0; i < root.wizardSelection.length; i++) {
+      var entry = root.wizardSelection[i]
+      if (entry.desktopId === key) {
+        var ws = Math.max(1, Math.min(9999, (Number(entry.workspace) || 1) + Number(delta || 0)))
+        next.push({ desktopId: entry.desktopId, workspace: ws })
+      } else {
+        next.push({ desktopId: entry.desktopId, workspace: entry.workspace })
+      }
+    }
+    root.wizardSelection = next
+  }
+
+  function wizardMoveSelected(desktopId, delta) {
+    if (root.wizardSaving) return
+    var key = String(desktopId || "")
+    var next = root.wizardSelection.slice()
+    var index = -1
+    for (var i = 0; i < next.length; i++) {
+      if (next[i].desktopId === key) {
+        index = i
+        break
+      }
+    }
+    var target = index + Number(delta || 0)
+    if (index === -1 || target < 0 || target >= next.length) return
+    var item = next[index]
+    next[index] = next[target]
+    next[target] = item
+    root.wizardSelection = next
+  }
+
+  function wizardGoOrder() {
+    if (root.wizardSelection.length === 0) {
+      root.wizardError = strings.t("wizard.errorEmpty")
+      return
+    }
+    root.wizardError = ""
+    root.wizardStage = "order"
+  }
+
+  function wizardBackToSelect() {
+    root.wizardError = ""
+    root.wizardStage = "select"
+  }
+
+  function wizardBuildConfig() {
+    if (root.wizardSelection.length === 0) {
+      root.wizardError = strings.t("wizard.errorEmpty")
+      return null
+    }
+    var apps = []
+    for (var i = 0; i < root.wizardSelection.length; i++) {
+      var entry = root.wizardSelection[i]
+      var app = root.wizardAppById(entry.desktopId)
+      if (!app) {
+        root.wizardError = strings.t("wizard.errorDiscovery")
+        return null
+      }
+      var ws = Number(entry.workspace)
+      if (!isFinite(ws) || Math.floor(ws) !== ws || ws < 1 || ws > 9999) {
+        root.wizardError = strings.t("wizard.errorWorkspace")
+        return null
+      }
+      apps.push({
+        name: app.name,
+        command: app.command.slice(),
+        "class": app.winClass,
+        workspace: ws
+      })
+    }
+    return {
+      icon: "󰊗",
+      notify: true,
+      launchGraceSeconds: 20,
+      apps: apps
+    }
+  }
+
+  function resetWizardSaveState() {
+    root.wizardSavePayload = ""
+    root.wizardSaveStdout = ""
+    root.wizardSaveStderr = ""
+    root.wizardSaveExit = -1
+    root.wizardSaveStdoutDone = false
+    root.wizardSaveStderrDone = false
+    root.wizardSaveStarted = false
+  }
+
+  function startWizardSave() {
+    if (root.wizardSaving) return
+    var config = root.wizardBuildConfig()
+    if (!config) return
+    var payload = JSON.stringify(config, null, 2) + "\n"
+    if (payload.length > 1048576) {
+      root.wizardError = strings.t("wizard.errorSave")
+      return
+    }
+    if (wizardSaveProcess.running) return
+    root.wizardSaving = true
+    root.wizardError = ""
+    root.resetWizardSaveState()
+    root.wizardSavePayload = payload
+    wizardSaveProcess.stdinEnabled = true
+    wizardSaveProcess.command = [root.generatorScript, "--init", root.configPath, "--from-json", "--force"]
+    wizardSaveProcess.running = true
+  }
+
+  function finishWizardSave() {
+    if (root.wizardSaveExit === -1 || !root.wizardSaveStdoutDone || !root.wizardSaveStderrDone) return
+    var code = root.wizardSaveExit
+    var stderr = root.wizardSaveStderr
+    root.resetWizardSaveState()
+    root.wizardSaving = false
+    if (code !== 0) {
+      var detail = String(stderr || "").replace(/\s+/g, " ").trim().slice(0, 240)
+      root.wizardError = strings.t("wizard.errorSave") + (detail !== "" ? ": " + detail : "")
+      return
+    }
+    root.wizardOpen = false
+    root.wizardStage = "select"
+    root.wizardError = ""
+    root.wizardQuery = ""
+    if (typeof wizardSearchField !== "undefined" && wizardSearchField) wizardSearchField.text = ""
+    configFile.reload()
+    configReloadTimer.restart()
+    statusRefreshTimer.restart()
+    if (root.popupOpen) {
+      root.wizardNotice = strings.t("wizard.saved")
+      noticeTimer.restart()
+    }
+  }
+
   function refreshStatus() {
     if (!root.launcherScript) return
     if (statusProcess.running) {
@@ -405,8 +727,15 @@ BarWidget {
   }
 
   onPopupOpenChanged: {
-    if (root.popupOpen) root.refreshStatus()
-    else statusRefreshTimer.stop()
+    if (root.popupOpen) {
+      root.refreshStatus()
+    } else {
+      statusRefreshTimer.stop()
+      root.wizardOpen = false
+      root.wizardStage = "select"
+      root.wizardError = ""
+      root.wizardNotice = ""
+    }
   }
 
   implicitWidth: root.vertical ? root.barSize : Math.max(button.implicitWidth, Style.space(26))
@@ -456,6 +785,86 @@ BarWidget {
   }
 
   Process {
+    id: wizardDiscoverProcess
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.wizardDiscoverStdout = text
+        root.wizardDiscoverStdoutDone = true
+        root.finishWizardDiscovery()
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.wizardDiscoverStderr = text
+        root.wizardDiscoverStderrDone = true
+        root.finishWizardDiscovery()
+      }
+    }
+    onStarted: {
+      root.wizardDiscoverStarted = true
+    }
+    onExited: function(code) {
+      root.wizardDiscoverExit = code
+      root.finishWizardDiscovery()
+    }
+    onRunningChanged: {
+      if (!running && !root.wizardDiscoverStarted && root.wizardDiscovering && root.wizardDiscoverExit === -1) {
+        root.wizardDiscoverExit = 1
+        root.wizardDiscoverStdout = ""
+        root.wizardDiscoverStderr = ""
+        root.wizardDiscoverStdoutDone = true
+        root.wizardDiscoverStderrDone = true
+        root.finishWizardDiscovery()
+      }
+    }
+  }
+
+  Process {
+    id: wizardSaveProcess
+    stdinEnabled: false
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.wizardSaveStdout = text
+        root.wizardSaveStdoutDone = true
+        root.finishWizardSave()
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.wizardSaveStderr = text
+        root.wizardSaveStderrDone = true
+        root.finishWizardSave()
+      }
+    }
+    onStarted: {
+      root.wizardSaveStarted = true
+      var payload = root.wizardSavePayload
+      root.wizardSavePayload = ""
+      write(payload)
+      stdinEnabled = false
+    }
+    onExited: function(code) {
+      root.wizardSaveExit = code
+      root.finishWizardSave()
+    }
+    onRunningChanged: {
+      if (!running && !root.wizardSaveStarted && root.wizardSaving && root.wizardSaveExit === -1) {
+        stdinEnabled = false
+        root.wizardSaveExit = 1
+        root.wizardSaveStdout = ""
+        root.wizardSaveStderr = ""
+        root.wizardSaveStdoutDone = true
+        root.wizardSaveStderrDone = true
+        root.finishWizardSave()
+      }
+    }
+  }
+
+  Process {
     id: mkdirProcess
     onExited: function(code) {
       if (root.pendingProfileWrite !== "") {
@@ -463,6 +872,13 @@ BarWidget {
         root.pendingProfileWrite = ""
       }
     }
+  }
+
+  Timer {
+    id: noticeTimer
+    interval: 5000
+    repeat: false
+    onTriggered: root.wizardNotice = ""
   }
 
   Timer {
@@ -520,7 +936,7 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(280))
+    contentWidth: popup.fittedContentWidth(root.wizardOpen ? Style.space(340) : Style.space(280))
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
     Column {
@@ -537,246 +953,799 @@ BarWidget {
         font.bold: true
       }
 
-      Flow {
-        visible: root.profiles.length >= 2
+      Rectangle {
+        visible: root.wizardNotice !== ""
         width: parent.width
-        spacing: Style.space(4)
+        height: noticeText.implicitHeight + Style.space(10)
+        radius: Style.space(5)
+        color: Style.selectedFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+        Text {
+          id: noticeText
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.leftMargin: Style.space(8)
+          anchors.rightMargin: Style.space(8)
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: root.wizardNotice
+          color: Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+      }
+
+      Column {
+        id: normalContent
+        visible: !root.wizardOpen
+        width: parent.width
+        spacing: Style.space(8)
+
+        Flow {
+          visible: root.profiles.length >= 2
+          width: parent.width
+          spacing: Style.space(4)
+
+          Repeater {
+            model: root.profiles
+
+            Rectangle {
+              id: profileChip
+              required property var modelData
+              readonly property bool isActive: profileChip.modelData.name === root.activeProfileName
+              width: profileChipText.implicitWidth + Style.space(14)
+              height: Style.space(24)
+              radius: Style.space(5)
+              color: profileChip.isActive
+                ? Commons.Color.accent
+                : (profileChipArea.containsMouse
+                  ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                  : "transparent")
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                id: profileChipText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: profileChip.modelData.name
+                color: profileChip.isActive ? Commons.Color.background : Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: profileChip.isActive
+              }
+
+              MouseArea {
+                id: profileChipArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.selectProfile(profileChip.modelData.name)
+              }
+            }
+          }
+        }
+
+        Text {
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: root.parsedApps.length > 0 ? strings.t("popup.subtitle") : strings.t("popup.emptyTitle")
+          color: Commons.Color.popups.text
+          opacity: 0.8
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+
+        Text {
+          visible: root.parsedApps.length === 0
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: strings.t("popup.emptyBody").arg(root.configPath)
+          color: Commons.Color.popups.text
+          opacity: 0.7
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
 
         Repeater {
-          model: root.profiles
+          model: root.parsedApps
 
           Rectangle {
-            id: profileChip
+            id: appRow
             required property var modelData
-            readonly property bool isActive: profileChip.modelData.name === root.activeProfileName
-            width: profileChipText.implicitWidth + Style.space(14)
-            height: Style.space(24)
+            width: normalContent.width
+            height: rowContent.implicitHeight + Style.space(8)
             radius: Style.space(5)
-            color: profileChip.isActive
-              ? Commons.Color.accent
-              : (profileChipArea.containsMouse
-                ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
-                : "transparent")
+            color: appRowArea.containsMouse ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent"
 
             Behavior on color {
               ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
             }
 
-            Text {
-              id: profileChipText
-              anchors.centerIn: parent
-              textFormat: Text.PlainText
-              text: profileChip.modelData.name
-              color: profileChip.isActive ? Commons.Color.background : Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: profileChip.isActive
+            Row {
+              id: rowContent
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              anchors.leftMargin: Style.space(4)
+              anchors.rightMargin: Style.space(4)
+              spacing: Style.space(6)
+
+              Text {
+                width: Math.max(0, parent.width - wsBadge.implicitWidth - statusItem.implicitWidth - Style.space(18))
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: appRow.modelData.name
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+              }
+
+              Text {
+                id: wsBadge
+                visible: appRow.modelData.workspace !== ""
+                textFormat: Text.PlainText
+                text: {
+                  return strings.t("popup.workspace").arg(root.workspaceLabel(appRow.modelData.workspace))
+                }
+                color: Commons.Color.accent
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+
+              Row {
+                id: statusItem
+                visible: root.statusFor(appRow.modelData.name) !== ""
+                spacing: Style.space(4)
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: "●"
+                  color: root.statusColor(root.statusFor(appRow.modelData.name))
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: root.statusLabel(root.statusFor(appRow.modelData.name))
+                  color: Commons.Color.popups.text
+                  opacity: 0.7
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                }
+              }
             }
 
             MouseArea {
-              id: profileChipArea
+              id: appRowArea
               anchors.fill: parent
               hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: root.selectProfile(profileChip.modelData.name)
+              onClicked: root.launchApp(appRow.modelData.name)
             }
           }
         }
-      }
-
-      Text {
-        width: parent.width
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
-        text: root.parsedApps.length > 0 ? strings.t("popup.subtitle") : strings.t("popup.emptyTitle")
-        color: Commons.Color.popups.text
-        opacity: 0.8
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-      }
-
-      Text {
-        visible: root.parsedApps.length === 0
-        width: parent.width
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
-        text: strings.t("popup.emptyBody").arg(root.configPath)
-        color: Commons.Color.popups.text
-        opacity: 0.7
-        font.family: Style.font.family
-        font.pixelSize: Style.font.bodySmall
-      }
-
-      Repeater {
-        model: root.parsedApps
 
         Rectangle {
-          id: appRow
-          required property var modelData
-          width: column.width
-          height: rowContent.implicitHeight + Style.space(8)
-          radius: Style.space(5)
-          color: appRowArea.containsMouse ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent"
+          visible: root.parsedApps.length === 0
+          width: parent.width
+          height: Style.space(30)
+          radius: Style.space(6)
+          color: setupArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
 
           Behavior on color {
             ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
           }
 
-          Row {
-            id: rowContent
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: Style.space(4)
-            anchors.rightMargin: Style.space(4)
-            spacing: Style.space(6)
-
-            Text {
-              width: Math.max(0, parent.width - wsBadge.implicitWidth - statusItem.implicitWidth - Style.space(18))
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
-              text: appRow.modelData.name
-              color: Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.body
-            }
-
-            Text {
-              id: wsBadge
-              visible: appRow.modelData.workspace !== ""
-              textFormat: Text.PlainText
-              text: {
-                return strings.t("popup.workspace").arg(root.workspaceLabel(appRow.modelData.workspace))
-              }
-              color: Commons.Color.accent
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
-            }
-
-            Row {
-              id: statusItem
-              visible: root.statusFor(appRow.modelData.name) !== ""
-              spacing: Style.space(4)
-
-              Text {
-                textFormat: Text.PlainText
-                text: "●"
-                color: root.statusColor(root.statusFor(appRow.modelData.name))
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Text {
-                textFormat: Text.PlainText
-                text: root.statusLabel(root.statusFor(appRow.modelData.name))
-                color: Commons.Color.popups.text
-                opacity: 0.7
-                font.family: Style.font.family
-                font.pixelSize: Style.font.bodySmall
-              }
-            }
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: strings.t("popup.createConfig")
+            color: setupArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: true
           }
 
           MouseArea {
-            id: appRowArea
+            id: setupArea
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.launchApp(appRow.modelData.name)
+            onClicked: root.createDefaultConfig()
+          }
+        }
+
+        Rectangle {
+          visible: root.parsedApps.length === 0
+          width: parent.width
+          height: Style.space(30)
+          radius: Style.space(6)
+          color: initArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+          Behavior on color {
+            ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+          }
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: strings.t("popup.initConfig")
+            color: initArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
+
+          MouseArea {
+            id: initArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.createDiscoveredConfig()
+          }
+        }
+
+        Rectangle {
+          visible: root.parsedApps.length === 0
+          width: parent.width
+          height: Style.space(30)
+          radius: Style.space(6)
+          color: wizardArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+          Behavior on color {
+            ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+          }
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: strings.t("popup.wizard")
+            color: wizardArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
+
+          MouseArea {
+            id: wizardArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.openWizard()
+          }
+        }
+
+        Rectangle {
+          visible: root.parsedApps.length > 0
+          width: parent.width
+          height: Style.space(30)
+          radius: Style.space(6)
+          color: launchArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+          Behavior on color {
+            ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+          }
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: strings.t("popup.launch")
+            color: launchArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: true
+          }
+
+          MouseArea {
+            id: launchArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              root.popupOpen = false
+              root.launchSetup(true)
+            }
           }
         }
       }
 
-      Rectangle {
-        visible: root.parsedApps.length === 0
+      Column {
+        id: wizardContent
+        visible: root.wizardOpen
         width: parent.width
-        height: Style.space(30)
-        radius: Style.space(6)
-        color: setupArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
-
-        Behavior on color {
-          ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
-        }
+        spacing: Style.space(8)
 
         Text {
-          anchors.centerIn: parent
+          width: parent.width
+          wrapMode: Text.WordWrap
           textFormat: Text.PlainText
-          text: strings.t("popup.createConfig")
-          color: setupArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+          text: root.wizardStage === "select" ? strings.t("wizard.selectTitle") : strings.t("wizard.orderTitle")
+          color: Commons.Color.popups.text
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
         }
 
-        MouseArea {
-          id: setupArea
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: root.createDefaultConfig()
-        }
-      }
-
-      Rectangle {
-        visible: root.parsedApps.length === 0
-        width: parent.width
-        height: Style.space(30)
-        radius: Style.space(6)
-        color: initArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
-
-        Behavior on color {
-          ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
-        }
-
         Text {
-          anchors.centerIn: parent
+          visible: root.wizardError !== ""
+          width: parent.width
+          wrapMode: Text.WordWrap
           textFormat: Text.PlainText
-          text: strings.t("popup.initConfig")
-          color: initArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+          text: root.wizardError
+          color: Commons.Color.urgent
           font.family: Style.font.family
-          font.pixelSize: Style.font.body
-          font.bold: true
+          font.pixelSize: Style.font.bodySmall
         }
 
-        MouseArea {
-          id: initArea
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: root.createDiscoveredConfig()
+        Column {
+          visible: root.wizardStage === "select"
+          width: parent.width
+          spacing: Style.space(6)
+
+          TextField {
+            id: wizardSearchField
+            visible: !root.wizardDiscovering && root.wizardCatalog.length > 0
+            width: parent.width
+            enabled: !root.wizardSaving
+            placeholderText: strings.t("wizard.searchPlaceholder")
+            text: root.wizardQuery
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            verticalPadding: Style.space(4)
+            onTextChanged: {
+              if (text !== root.wizardQuery) root.wizardQuery = text
+            }
+          }
+
+          Text {
+            visible: !root.wizardDiscovering && root.wizardCatalog.length > 0
+            width: parent.width
+            textFormat: Text.PlainText
+            text: strings.t("wizard.selectedCount").arg(root.wizardSelection.length)
+            color: Commons.Color.popups.text
+            opacity: 0.7
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            visible: root.wizardDiscovering
+            width: parent.width
+            textFormat: Text.PlainText
+            text: strings.t("wizard.loading")
+            color: Commons.Color.popups.text
+            opacity: 0.8
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Flickable {
+            id: wizardAppList
+            visible: !root.wizardDiscovering && root.wizardCatalog.length > 0
+            width: parent.width
+            height: Math.min(Style.space(240), Math.max(Style.space(52), wizardAppColumn.implicitHeight))
+            clip: true
+            contentWidth: width
+            contentHeight: wizardAppColumn.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            interactive: contentHeight > height
+
+            QQC.ScrollBar.vertical: QQC.ScrollBar {
+              policy: QQC.ScrollBar.AsNeeded
+            }
+
+            WheelScroll {
+              flickable: wizardAppList
+              stepHeight: Style.space(30)
+            }
+
+            Column {
+              id: wizardAppColumn
+              width: wizardAppList.width - Style.space(8)
+              spacing: Style.space(2)
+
+              Repeater {
+                model: root.wizardFilteredApps
+
+                Rectangle {
+                  id: wizardAppRow
+                  required property var modelData
+                  readonly property bool selected: root.wizardSelectedEntry(wizardAppRow.modelData.desktopId) !== null
+                  width: wizardAppColumn.width
+                  height: Style.space(30)
+                  radius: Style.space(4)
+                  color: wizardAppRow.selected
+                    ? Style.selectedFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                    : (wizardAppArea.containsMouse
+                      ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                      : "transparent")
+
+                  Behavior on color {
+                    ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+                  }
+
+                  Row {
+                    anchors.fill: parent
+                    anchors.leftMargin: Style.space(4)
+                    anchors.rightMargin: Style.space(4)
+                    spacing: Style.space(6)
+
+                    Text {
+                      width: Style.space(14)
+                      height: parent.height
+                      verticalAlignment: Text.AlignVCenter
+                      textFormat: Text.PlainText
+                      text: wizardAppRow.selected ? "☑" : "☐"
+                      color: wizardAppRow.selected ? Commons.Color.accent : Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.body
+                    }
+
+                    Text {
+                      width: Math.max(0, parent.width - Style.space(14) - Style.space(6))
+                      height: parent.height
+                      verticalAlignment: Text.AlignVCenter
+                      elide: Text.ElideRight
+                      textFormat: Text.PlainText
+                      text: wizardAppRow.modelData.name
+                      color: Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                  }
+
+                  MouseArea {
+                    id: wizardAppArea
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.wizardToggleApp(wizardAppRow.modelData.desktopId)
+                  }
+                }
+              }
+            }
+          }
+
+          Text {
+            visible: !root.wizardDiscovering && root.wizardCatalog.length === 0 && root.wizardError === ""
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: strings.t("wizard.noResults")
+            color: Commons.Color.popups.text
+            opacity: 0.7
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            visible: !root.wizardDiscovering && root.wizardCatalog.length > 0 && root.wizardFilteredApps.length === 0
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: strings.t("wizard.noMatches")
+            color: Commons.Color.popups.text
+            opacity: 0.7
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Item {
+            width: parent.width
+            height: Style.space(28)
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              width: wizardCancelText.implicitWidth + Style.space(16)
+              height: Style.space(26)
+              radius: Style.space(5)
+              color: wizardCancelArea.containsMouse
+                ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                : "transparent"
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                id: wizardCancelText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: strings.t("wizard.cancel")
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              MouseArea {
+                id: wizardCancelArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.closeWizard()
+              }
+            }
+
+            Rectangle {
+              visible: root.wizardError !== "" && root.wizardCatalog.length === 0 && !root.wizardDiscovering
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              width: wizardRetryText.implicitWidth + Style.space(16)
+              height: Style.space(26)
+              radius: Style.space(5)
+              color: wizardRetryArea.containsMouse
+                ? Commons.Color.accent
+                : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                id: wizardRetryText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: strings.t("wizard.retry")
+                color: wizardRetryArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+
+              MouseArea {
+                id: wizardRetryArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.startWizardDiscovery()
+              }
+            }
+
+            Rectangle {
+              visible: !(root.wizardError !== "" && root.wizardCatalog.length === 0 && !root.wizardDiscovering)
+              enabled: root.wizardSelection.length > 0 && !root.wizardDiscovering && !root.wizardSaving
+              opacity: enabled ? 1 : 0.45
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              width: wizardNextText.implicitWidth + Style.space(16)
+              height: Style.space(26)
+              radius: Style.space(5)
+              color: wizardNextArea.containsMouse
+                ? Commons.Color.accent
+                : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                id: wizardNextText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: strings.t("wizard.next")
+                color: wizardNextArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+
+              MouseArea {
+                id: wizardNextArea
+                anchors.fill: parent
+                enabled: parent.enabled
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.wizardGoOrder()
+              }
+            }
+          }
         }
-      }
 
-      Rectangle {
-        visible: root.parsedApps.length > 0
-        width: parent.width
-        height: Style.space(30)
-        radius: Style.space(6)
-        color: launchArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+        Column {
+          visible: root.wizardStage === "order"
+          width: parent.width
+          spacing: Style.space(6)
 
-        Behavior on color {
-          ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
-        }
+          Flickable {
+            id: wizardSelectedList
+            visible: root.wizardSelection.length > 0
+            width: parent.width
+            height: Math.min(Style.space(260), Math.max(Style.space(52), wizardSelectedColumn.implicitHeight))
+            clip: true
+            contentWidth: width
+            contentHeight: wizardSelectedColumn.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            interactive: contentHeight > height
 
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: strings.t("popup.launch")
-          color: launchArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
-          font.bold: true
-        }
+            QQC.ScrollBar.vertical: QQC.ScrollBar {
+              policy: QQC.ScrollBar.AsNeeded
+            }
 
-        MouseArea {
-          id: launchArea
-          anchors.fill: parent
-          hoverEnabled: true
-          cursorShape: Qt.PointingHandCursor
-          onClicked: {
-            root.popupOpen = false
-            root.launchSetup(true)
+            WheelScroll {
+              flickable: wizardSelectedList
+              stepHeight: Style.space(32)
+            }
+
+            Column {
+              id: wizardSelectedColumn
+              width: wizardSelectedList.width - Style.space(8)
+              spacing: Style.space(2)
+
+              Repeater {
+                model: root.wizardSelection
+
+                Rectangle {
+                  id: wizardSelectedRow
+                  required property var modelData
+                  required property int index
+                  readonly property var appInfo: root.wizardAppById(wizardSelectedRow.modelData.desktopId)
+                  width: wizardSelectedColumn.width
+                  height: Style.space(32)
+                  radius: Style.space(4)
+                  color: "transparent"
+
+                  Row {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Style.space(2)
+                    anchors.rightMargin: Style.space(2)
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: Style.space(22)
+                    spacing: Style.space(4)
+
+                    PanelActionButton {
+                      iconText: "↑"
+                      size: Style.space(22)
+                      focusable: false
+                      enabled: wizardSelectedRow.index > 0
+                      foreground: Commons.Color.popups.text
+                      hoverColor: Commons.Color.accent
+                      onClicked: root.wizardMoveSelected(wizardSelectedRow.modelData.desktopId, -1)
+                    }
+
+                    PanelActionButton {
+                      iconText: "↓"
+                      size: Style.space(22)
+                      focusable: false
+                      enabled: wizardSelectedRow.index < root.wizardSelection.length - 1
+                      foreground: Commons.Color.popups.text
+                      hoverColor: Commons.Color.accent
+                      onClicked: root.wizardMoveSelected(wizardSelectedRow.modelData.desktopId, 1)
+                    }
+
+                    Text {
+                      width: Math.max(Style.space(20), parent.width - Style.space(22) * 4 - Style.space(4) * 5 - wizardWsText.implicitWidth)
+                      height: parent.height
+                      verticalAlignment: Text.AlignVCenter
+                      elide: Text.ElideRight
+                      textFormat: Text.PlainText
+                      text: wizardSelectedRow.appInfo ? wizardSelectedRow.appInfo.name : wizardSelectedRow.modelData.desktopId
+                      color: Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                    }
+
+                    PanelActionButton {
+                      iconText: "-"
+                      size: Style.space(22)
+                      focusable: false
+                      foreground: Commons.Color.popups.text
+                      hoverColor: Commons.Color.accent
+                      onClicked: root.wizardAdjustWorkspace(wizardSelectedRow.modelData.desktopId, -1)
+                    }
+
+                    Text {
+                      id: wizardWsText
+                      height: parent.height
+                      verticalAlignment: Text.AlignVCenter
+                      textFormat: Text.PlainText
+                      text: strings.t("wizard.workspaceValue").arg(Number(wizardSelectedRow.modelData.workspace) || 1)
+                      color: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: true
+                    }
+
+                    PanelActionButton {
+                      iconText: "+"
+                      size: Style.space(22)
+                      focusable: false
+                      foreground: Commons.Color.popups.text
+                      hoverColor: Commons.Color.accent
+                      onClicked: root.wizardAdjustWorkspace(wizardSelectedRow.modelData.desktopId, 1)
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          Item {
+            width: parent.width
+            height: Style.space(28)
+
+            Rectangle {
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              width: wizardBackText.implicitWidth + Style.space(16)
+              height: Style.space(26)
+              radius: Style.space(5)
+              color: wizardBackArea.containsMouse
+                ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                : "transparent"
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                id: wizardBackText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: strings.t("wizard.back")
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              MouseArea {
+                id: wizardBackArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.wizardBackToSelect()
+              }
+            }
+
+            Rectangle {
+              enabled: root.wizardSelection.length > 0 && !root.wizardSaving
+              opacity: enabled ? 1 : 0.45
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              width: wizardSaveText.implicitWidth + Style.space(16)
+              height: Style.space(26)
+              radius: Style.space(5)
+              color: wizardSaveArea.containsMouse
+                ? Commons.Color.accent
+                : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+              }
+
+              Text {
+                id: wizardSaveText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: root.wizardSaving ? strings.t("wizard.saving") : strings.t("wizard.save")
+                color: wizardSaveArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+
+              MouseArea {
+                id: wizardSaveArea
+                anchors.fill: parent
+                enabled: parent.enabled
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.startWizardSave()
+              }
+            }
           }
         }
       }

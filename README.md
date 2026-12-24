@@ -14,6 +14,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Delayed window matching:** per-app `matchTitle` (exact Hyprland window title) and optional post-launch `enforceWorkspace` fallback move windows that appear late or change class/title after mapping.
 - **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config, deduplicating rules shared by profiles.
 - **App autodiscovery (`.desktop`):** `bin/generate-hypr-rules --discover [QUERY]` scans XDG/Flatpak `.desktop` entries and prints their `name`, `command`, `class`, `classSource` and `desktopId` as JSON; `--init [PATH]` writes a ready-to-use config from installed apps.
+- **Visual setup wizard in the popup:** when no apps are configured, the popup's **Visual setup wizard** button scans installed apps, lets you search and select them, then reorder the selection and choose each app's workspace before saving `workspace-launcher.json` through `--init --from-json --force` (with the same automatic backup and validation as the CLI). Success and errors are shown directly in the popup.
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
 - **Localized (`i18n/`):** ships with English (`en`) and Brazilian Portuguese (`pt-BR`), following Omarchy's language live.
@@ -49,7 +50,7 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    "$GEN" --init
    ```
 
-   `--discover` ignores `Hidden=true`/`NoDisplay=true` entries and non-`Application` types, strips XDG field codes (`%u`, `%f`, `%U`, ...) from `Exec`, and uses `StartupWMClass` (or the `.desktop` file ID when absent) as `class`; user entries override system/Flatpak entries with the same desktop ID. `--init [PATH]` refuses to overwrite an existing file unless `--force` is passed (which first creates `<PATH>.bak.<timestamp_ns>` and writes atomically). Without `--apps`, it prioritizes common apps or the first entries with `StartupWMClass`, assigning sequential workspaces `1, 2, 3...`. Inside the empty bar popup, the **Detect installed apps (`--init`)** button also runs this scan.
+   `--discover` ignores `Hidden=true`/`NoDisplay=true` entries and non-`Application` types, strips XDG field codes (`%u`, `%f`, `%U`, ...) from `Exec`, and uses `StartupWMClass` (or the `.desktop` file ID when absent) as `class`; user entries override system/Flatpak entries with the same desktop ID. `--init [PATH]` refuses to overwrite an existing file unless `--force` is passed (which first creates `<PATH>.bak.<timestamp_ns>` and writes atomically). Without `--apps`, it prioritizes common apps or the first entries with `StartupWMClass`, assigning sequential workspaces `1, 2, 3...`. `--init [PATH] --from-json [--force]` reads a workspace-launcher JSON config from stdin, validates it with the same rules and writes it using the same backup/atomic-write path. Inside the empty bar popup, the **Detect installed apps (`--init`)** button also runs this scan, while **Visual setup wizard** opens the guided search/select/order/workspace flow and saves through `--from-json`.
 
 2. Edit `~/.config/omarchy/workspace-launcher.json` (all fields below are optional except `apps` entries):
 
@@ -187,6 +188,10 @@ omarchy plugin validate .
 qmllint -I "$OMARCHY_PATH/shell" BarWidget.qml
 ./tests/test-scripts.sh
 ```
+
+## Changelog
+
+Mudanças e progresso das melhorias ficam registrados em [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

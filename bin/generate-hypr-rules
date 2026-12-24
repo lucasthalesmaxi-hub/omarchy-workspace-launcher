@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import json
+import math
 import os
 import re
 import shlex
@@ -404,6 +405,89 @@ def valid_command(value: object) -> bool:
     )
 
 
+def workspace_value(value: object):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value >= 1 else None
+    if isinstance(value, str):
+        workspace = value.strip()
+        if not workspace or len(workspace) > MAX_WORKSPACE_LEN:
+            return None
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in workspace):
+            return None
+        return workspace
+    return None
+
+
+def parse_init_app(entry: object) -> dict | None:
+    if not isinstance(entry, dict):
+        return None
+    name = clean_string(entry.get("name"))
+    raw_class = entry.get("class")
+    win_class = raw_class.strip() if isinstance(raw_class, str) else ""
+    if win_class and any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in win_class):
+        win_class = ""
+    match_title = normalize_match_title(entry.get("matchTitle"))
+    workspace = workspace_value(entry.get("workspace"))
+    if not name or workspace is None or not valid_command(entry.get("command")):
+        return None
+    if not win_class and not match_title:
+        return None
+    app = {
+        "name": name,
+        "command": list(entry["command"]),
+        "class": win_class,
+        "workspace": workspace,
+    }
+    if match_title:
+        app["matchTitle"] = match_title
+    return app
+
+
+def normalize_init_config(data: object) -> dict:
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    if data.get("profiles") is not None:
+        raise ValueError("'profiles' is not supported by --from-json")
+    raw_apps = data.get("apps")
+    if not isinstance(raw_apps, list):
+        raise ValueError("'apps' must be a JSON array")
+    apps: list[dict] = []
+    for entry in raw_apps:
+        if len(apps) >= MAX_APPS:
+            break
+        parsed = parse_init_app(entry)
+        if parsed is not None:
+            apps.append(parsed)
+    if not apps:
+        raise ValueError("no valid apps found")
+    raw_icon = data.get("icon")
+    icon = comment_text(raw_icon)[:32] if isinstance(raw_icon, str) and comment_text(raw_icon) else "󰊗"
+    raw_notify = data.get("notify", True)
+    if not isinstance(raw_notify, bool):
+        raise ValueError("'notify' must be a boolean")
+    raw_grace = data.get("launchGraceSeconds", 20)
+    if isinstance(raw_grace, bool) or not isinstance(raw_grace, (int, float)):
+        raise ValueError("'launchGraceSeconds' must be a number")
+    grace_value = float(raw_grace)
+    if not math.isfinite(grace_value) or grace_value < 0 or grace_value > 300:
+        raise ValueError("'launchGraceSeconds' must be between 0 and 300")
+    grace = int(grace_value) if grace_value.is_integer() else grace_value
+    config: dict = {
+        "icon": icon,
+        "notify": raw_notify,
+        "launchGraceSeconds": grace,
+        "apps": apps,
+    }
+    if data.get("keybind") is not None:
+        keybind = normalize_keybind(data.get("keybind"))
+        if not keybind:
+            raise ValueError("invalid 'keybind' value (max 64 chars, no quotes or control characters)")
+        config["keybind"] = keybind
+    return config
+
+
 def parse_rule_app(entry: object) -> dict | None:
     if not isinstance(entry, dict):
         return None
@@ -594,6 +678,26 @@ def atomic_write(out_path: Path, text: str) -> None:
         raise
 
 
+def write_config_destination(dest: Path, config: dict, force: bool) -> None:
+    if str(dest) == "" or str(dest) == ".":
+        raise ValueError("invalid --init path")
+    if dest.exists() and not force:
+        raise FileExistsError(f"config already exists: {dest} (pass --force to overwrite)")
+    if dest.exists() and force:
+        backup = backup_path(dest)
+        shutil.copy2(dest, backup)
+        print(f"Backup created: {backup}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+    atomic_write(dest, text)
+    print(f"Wrote {dest}")
+
+
+def write_init_config_from_data(dest: Path, data: object, force: bool) -> None:
+    config = normalize_init_config(data)
+    write_config_destination(dest, config, force)
+
+
 def write_init_config(dest: Path, apps_query: str | None, force: bool) -> None:
     if str(dest) == "" or str(dest) == ".":
         raise ValueError("invalid --init path")
@@ -620,15 +724,7 @@ def write_init_config(dest: Path, apps_query: str | None, force: bool) -> None:
         if not selection:
             raise ValueError("no installed applications found")
     config = build_init_config(selection)
-
-    if dest.exists() and force:
-        backup = backup_path(dest)
-        shutil.copy2(dest, backup)
-        print(f"Backup created: {backup}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
-    atomic_write(dest, text)
-    print(f"Wrote {dest}")
+    write_config_destination(dest, config, force)
 
 
 def main() -> int:
@@ -665,11 +761,21 @@ def main() -> int:
         metavar="LIST",
         help="With --init: comma-separated app queries used to select and order apps",
     )
+    parser.add_argument(
+        "--from-json",
+        action="store_true",
+        help="With --init: read, validate and write a workspace-launcher JSON config from stdin",
+    )
     parser.add_argument("--force", action="store_true", help="With --init: overwrite existing PATH after a timestamped backup")
     parser.add_argument("--bind", default=None, metavar="KEYBIND", help="Override the root JSON 'keybind' for generated Lua rules")
     args = parser.parse_args()
 
     try:
+        if args.from_json:
+            if args.init is None:
+                raise ValueError("--from-json requires --init")
+            if args.apps is not None:
+                raise ValueError("--from-json cannot be used together with --apps")
         if args.discover is not None and args.init is not None:
             raise ValueError("--discover and --init cannot be used together")
         if args.discover is not None:
@@ -677,7 +783,14 @@ def main() -> int:
             print(json.dumps(apps, indent=2, ensure_ascii=False))
             return 0
         if args.init is not None:
-            write_init_config(Path(args.init).expanduser(), args.apps, args.force)
+            dest = Path(args.init).expanduser()
+            if args.from_json:
+                raw = sys.stdin.read(MAX_CONFIG_BYTES + 1)
+                if len(raw) > MAX_CONFIG_BYTES:
+                    raise ValueError("config input is too large")
+                write_init_config_from_data(dest, json.loads(raw), args.force)
+            else:
+                write_init_config(dest, args.apps, args.force)
             return 0
         keybind_override = None
         if args.bind is not None:

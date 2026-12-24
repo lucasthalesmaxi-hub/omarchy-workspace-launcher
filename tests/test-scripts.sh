@@ -875,4 +875,87 @@ touch -d '2000-01-01 00:00:00' "$RULES_LUA"
 grep -Fq 'o.bind("SUPER + SHIFT + W", "Workspace Launcher"' "$RULES_LUA"
 luac -p "$RULES_LUA"
 
+echo "20) Test visual wizard backend (--from-json) and QML hooks"
+WIZ_JSON="$TMP/wizard.json"
+cat >"$TMP/wizard-payload.json" <<'EOF'
+{
+  "icon": "󰊗",
+  "notify": true,
+  "launchGraceSeconds": 20,
+  "apps": [
+    {
+      "name": "Wizard Chrome",
+      "command": ["/bin/true", "--flag"],
+      "class": "WizardChromeWM",
+      "workspace": 2
+    },
+    {
+      "name": "Wizard Steam",
+      "command": ["/bin/true"],
+      "class": "WizardSteamWM",
+      "workspace": 5
+    }
+  ]
+}
+EOF
+"$GEN" --init "$WIZ_JSON" --from-json <"$TMP/wizard-payload.json" >/dev/null
+jq -e '.icon == "󰊗" and .notify == true and .launchGraceSeconds == 20 and (.apps | length) == 2' "$WIZ_JSON" >/dev/null
+jq -e '.apps[0].name == "Wizard Chrome" and .apps[0].workspace == 2 and .apps[0].class == "WizardChromeWM" and .apps[0].command == ["/bin/true", "--flag"]' "$WIZ_JSON" >/dev/null
+jq -e '.apps[1].name == "Wizard Steam" and .apps[1].workspace == 5 and .apps[1].class == "WizardSteamWM"' "$WIZ_JSON" >/dev/null
+"$GEN" --config "$WIZ_JSON" | grep -Fq 'o.window({ class = "^WizardChromeWM$" }, { workspace = "2 silent" })'
+"$GEN" --config "$WIZ_JSON" | grep -Fq 'o.window({ class = "^WizardSteamWM$" }, { workspace = "5 silent" })'
+
+cp "$WIZ_JSON" "$TMP/wizard-original.json"
+if "$GEN" --init "$WIZ_JSON" --from-json <"$TMP/wizard-payload.json" >/dev/null 2>&1; then
+  echo "expected --init --from-json to refuse overwrite without --force" >&2
+  exit 1
+fi
+cmp -s "$WIZ_JSON" "$TMP/wizard-original.json"
+cat >"$TMP/wizard-updated.json" <<'EOF'
+{"notify": false, "apps": [{"name": "Wizard Only", "command": ["/bin/true"], "class": "WizardOnlyWM", "workspace": "7"}]}
+EOF
+"$GEN" --init "$WIZ_JSON" --from-json --force <"$TMP/wizard-updated.json" >/dev/null
+jq -e '.notify == false and (.apps | length) == 1 and .apps[0].class == "WizardOnlyWM" and .apps[0].workspace == "7"' "$WIZ_JSON" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'wizard.json.bak.*' | wc -l)" -eq 1
+cmp -s "$(find "$TMP" -maxdepth 1 -name 'wizard.json.bak.*' | head -n 1)" "$TMP/wizard-original.json"
+
+cp "$WIZ_JSON" "$TMP/wizard-before-invalid.json"
+if "$GEN" --init "$WIZ_JSON" --from-json --force >/dev/null 2>&1 <<<'{"apps": ['; then
+  echo "expected malformed JSON stdin to be rejected" >&2
+  exit 1
+fi
+cmp -s "$WIZ_JSON" "$TMP/wizard-before-invalid.json"
+if "$GEN" --init "$WIZ_JSON" --from-json --force >/dev/null 2>&1 <<<'{"apps":[{"name":"Bad","command":["/bin/true"],"workspace":0}]}'; then
+  echo "expected invalid workspace from stdin to be rejected" >&2
+  exit 1
+fi
+cmp -s "$WIZ_JSON" "$TMP/wizard-before-invalid.json"
+if "$GEN" --config "$TMP/config.json" --from-json <"$TMP/wizard-payload.json" >/dev/null 2>&1; then
+  echo "expected --from-json without --init to fail" >&2
+  exit 1
+fi
+if "$GEN" --init "$TMP/never-created.json" --from-json --apps "x" <"$TMP/wizard-payload.json" >/dev/null 2>&1; then
+  echo "expected --from-json with --apps to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/never-created.json"
+if "$GEN" --init "$TMP/never-created.json" --from-json --force >/dev/null 2>&1 <<<'{"profiles":[],"apps":[]}'; then
+  echo "expected profiles input to be rejected by --from-json" >&2
+  exit 1
+fi
+test ! -e "$TMP/never-created.json"
+XDG_CONFIG_HOME="$TMP/wizard-default-cfg" "$GEN" --init --from-json <"$TMP/wizard-payload.json" >/dev/null
+jq -e '(.apps | length) == 2' "$TMP/wizard-default-cfg/omarchy/workspace-launcher.json" >/dev/null
+
+grep -Fq 'function openWizard()' "$ROOT/BarWidget.qml"
+grep -Fq '"--discover"' "$ROOT/BarWidget.qml"
+grep -Fq '"--from-json"' "$ROOT/BarWidget.qml"
+grep -Fq 'wizardFilteredApps' "$ROOT/BarWidget.qml"
+grep -Fq 'wizardToggleApp' "$ROOT/BarWidget.qml"
+grep -Fq 'wizardMoveSelected' "$ROOT/BarWidget.qml"
+grep -Fq 'wizardAdjustWorkspace' "$ROOT/BarWidget.qml"
+grep -Fq 'wizardBuildConfig' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.wizard' "$ROOT/BarWidget.qml"
+grep -Fq 'wizard.saved' "$ROOT/BarWidget.qml"
+
 echo "All tests passed."
