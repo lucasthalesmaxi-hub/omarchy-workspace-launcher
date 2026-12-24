@@ -95,6 +95,33 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     are present in `README.md`.
   - Final validation (2026-12-24): 28 test blocks in `tests/test-scripts.sh`,
     `omarchy plugin validate .` and `qmllint` passed locally.
+- **Future 1 — Declarative widget settings in the manifest**
+  - `manifest.json` now exposes `barWidget.defaults` and `barWidget.schema` for
+    `configPath`, `icon`, `tooltip`, `notify`, `launchGraceSeconds`,
+    `keybind`, `defaultProfile` and the advanced JSON-string `apps` field,
+    following the same defaults/schema contract used by other Omarchy plugins
+    and usable with `omarchy bar set ltm.workspace-launcher <key> <value>
+    [--json]` and Omarchy's settings UI.
+  - `BarWidget.qml` reads every setting through `root.setting(...)`, uses
+    `defaultProfile` when choosing the active profile, hides inline edit/remove
+    actions while a valid `apps` JSON override is active, and forwards
+    explicitly set overrides to `bin/launch-setup` via new flags
+    `--notify`/`--no-notify`, `--launch-grace SECONDS`, `--bind KEYBIND` and
+    `--apps-json JSON`. Unset fields keep falling back to
+    `workspace-launcher.json`, preserving full compatibility; invalid values
+    are ignored by the bar and rejected by the CLI.
+  - `bin/launch-setup` accepts the new override flags: notify toggle, launch
+    grace period (`0`–`300` seconds), rule-sync keybind override (empty string
+    disables the bind; no rewrite/backup when the generated Lua is unchanged)
+    and a validated JSON array of app entries overriding the root apps list.
+  - `README.md` documents every widget setting, precedence rules, `--json` usage
+    for non-string values and CLI examples.
+  - Block 29 of `tests/test-scripts.sh` validates the manifest
+    defaults/schema contract, static QML hooks and the override flags (notify,
+    launch grace, apps JSON, keybind rule sync/disable and invalid value
+    rejection).
+  - Final validation (2026-12-24): 29 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .` and `qmllint` passed locally.
 
 ### Changed
 
@@ -282,6 +309,19 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - [x] 8. More actions in the popup
 - [x] 9. Config schema versioning/migration
 - [x] 10. Troubleshooting documentation
+
+## Future progress (`Futuro!.txt`)
+
+- [x] 1. Declarative settings in the manifest (defaults + schema)
+- [ ] 2. Background service (`kind: service` + `keepLoaded`)
+- [ ] 3. Live badge/indicator on the bar icon
+- [ ] 4. Searchable popup with keyboard navigation
+- [ ] 5. Shell/menu integration and full settings window
+- [ ] 6. One-command support report (`--support-report`)
+- [ ] 7. Named scenes/presets and safe restore
+- [ ] 8. Reminders/scheduling
+- [ ] 9. Extra bar gestures/interactions
+- [ ] 10. Accessibility (focus, keyboard navigation, screen reader)
 
 ## [1.0.0] - 2026-12-23
 

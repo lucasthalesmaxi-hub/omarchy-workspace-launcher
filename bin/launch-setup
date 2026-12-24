@@ -34,6 +34,7 @@ MAX_ARGS = 32
 MAX_WORKSPACE_LEN = 64
 MAX_ALIASES = 32
 MAX_ALIAS_LEN = 120
+MAX_KEYBIND_LEN = 64
 MAX_CONFIG_BYTES = 1_048_576
 MAX_STATE_BYTES = 65_536
 MAX_STATE_ENTRIES = 128
@@ -200,6 +201,54 @@ def parse_launch_grace(value: object) -> float:
     if not math.isfinite(number) or number < 0:
         return DEFAULT_LAUNCH_GRACE_SECONDS
     return min(number, MAX_LAUNCH_GRACE_SECONDS)
+
+
+def normalize_keybind_override(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if text == "":
+        return ""
+    if len(text) > MAX_KEYBIND_LEN:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        return None
+    if '"' in text or "'" in text:
+        return None
+    return text
+
+
+def parse_cli_launch_grace(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a number")
+    if not math.isfinite(value) or value < 0 or value > MAX_LAUNCH_GRACE_SECONDS:
+        raise argparse.ArgumentTypeError(
+            f"must be between 0 and {int(MAX_LAUNCH_GRACE_SECONDS)}"
+        )
+    return value
+
+
+def parse_cli_bind(text: str) -> str:
+    normalized = normalize_keybind_override(text)
+    if normalized is None:
+        raise argparse.ArgumentTypeError(
+            "max 64 chars, no quotes or control characters"
+        )
+    return normalized
+
+
+def parse_apps_json_override(raw: str) -> list[dict]:
+    if len(raw) > MAX_CONFIG_BYTES:
+        raise ValueError("--apps-json input is too large")
+    data = json.loads(raw)
+    if not isinstance(data, list) or not data:
+        raise ValueError("'--apps-json' must be a JSON array of app entries")
+    apps = parse_app_entries(data)
+    if not apps:
+        raise ValueError("'--apps-json' contains no valid app entries")
+    return apps
 
 
 def parse_enforce_timeout(value: object) -> float:
@@ -690,7 +739,7 @@ def prune_rule_backups(rules_path: Path, keep: int = 3) -> None:
             pass
 
 
-def sync_hypr_rules(config_path: Path) -> None:
+def sync_hypr_rules(config_path: Path, keybind_override: str | None = None) -> None:
     """Keep the default Hyprland rules file fresh when the default config changes."""
     if config_path != DEFAULT_CONFIG:
         return
@@ -703,12 +752,12 @@ def sync_hypr_rules(config_path: Path) -> None:
         lua_mtime = rules_path.stat().st_mtime_ns
     except OSError:
         lua_mtime = None
-    if lua_mtime is not None and lua_mtime >= json_mtime:
+    if keybind_override is None and lua_mtime is not None and lua_mtime >= json_mtime:
         return
 
     try:
         generator = load_rules_generator()
-        lua_text = generator.generate_lua(config_path)
+        lua_text = generator.generate_lua(config_path, keybind_override=keybind_override)
     except Exception:
         return
 
@@ -719,6 +768,8 @@ def sync_hypr_rules(config_path: Path) -> None:
             old_text = rules_path.read_text(encoding="utf-8")
         except OSError:
             old_text = None
+        if keybind_override is not None and old_text == lua_text:
+            return
         try:
             stamp = time.time_ns()
             backup = rules_path.with_name(f"{rules_path.name}.bak.{stamp}")
@@ -912,6 +963,12 @@ def main() -> int:
     parser.add_argument("--app", default=None, help="Restrict launch (or --dry-run/--status) to the app with this exact name")
     parser.add_argument("--force", action="store_true", help="Launch the selected app(s) even when already open or within the launch grace period")
     parser.add_argument("--lang", choices=["en", "pt", "pt-BR", "es"], default=None, help="Override notification language")
+    notify_group = parser.add_mutually_exclusive_group()
+    notify_group.add_argument("--notify", dest="notify_override", action="store_true", default=None, help="Override the config's notify setting to enabled")
+    notify_group.add_argument("--no-notify", dest="notify_override", action="store_false", default=None, help="Override the config's notify setting to disabled")
+    parser.add_argument("--launch-grace", type=parse_cli_launch_grace, default=None, metavar="SECONDS", help="Override the config's launchGraceSeconds for this run")
+    parser.add_argument("--bind", type=parse_cli_bind, default=None, metavar="KEYBIND", help="Override the root keybind when auto-syncing rules (empty string disables it)")
+    parser.add_argument("--apps-json", default=None, metavar="JSON", help="Override the root apps list with a JSON array of app entries")
     parser.add_argument("--enforce-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--worker-class", default="", help=argparse.SUPPRESS)
     parser.add_argument("--worker-class-aliases", default="[]", help=argparse.SUPPRESS)
@@ -938,6 +995,27 @@ def main() -> int:
     msg = MESSAGES[detect_lang(args.lang)]
     config_path = args.config.expanduser()
     json_output = args.dry_run or args.status
+    error_notify_enabled = (
+        args.notify_override
+        if args.notify_override is not None
+        else best_effort_notify_enabled(config_path)
+    )
+
+    apps_override = None
+    if args.apps_json is not None:
+        try:
+            apps_override = parse_apps_json_override(args.apps_json)
+        except (ValueError, json.JSONDecodeError) as exc:
+            if json_output:
+                print(json.dumps({"error": "invalid_config", "detail": str(exc)}))
+            else:
+                notify(
+                    msg["title"],
+                    msg["invalid_config"].format(err=str(exc)),
+                    error_notify_enabled,
+                    "normal",
+                )
+            return 1
 
     lock_fh = None
     if not args.dry_run and not args.status:
@@ -956,7 +1034,12 @@ def main() -> int:
             if json_output:
                 print(json.dumps({"error": "no_config", "path": str(config_path)}))
                 return 1
-            notify(msg["title"], msg["no_config"].format(path=str(args.config)), True, "normal")
+            notify(
+                msg["title"],
+                msg["no_config"].format(path=str(args.config)),
+                True if args.notify_override is None else args.notify_override,
+                "normal",
+            )
             return 1
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             if json_output:
@@ -965,10 +1048,17 @@ def main() -> int:
             notify(
                 msg["title"],
                 msg["invalid_config"].format(err=str(exc)),
-                best_effort_notify_enabled(config_path),
+                error_notify_enabled,
                 "normal",
             )
             return 1
+
+        if args.notify_override is not None:
+            notify_enabled = args.notify_override
+        if args.launch_grace is not None:
+            launch_grace = args.launch_grace
+        if apps_override is not None:
+            root_apps = apps_override
 
         if profiles:
             if args.profile is not None:
@@ -1062,7 +1152,7 @@ def main() -> int:
             return 0
 
         if not args.dry_run:
-            sync_hypr_rules(config_path)
+            sync_hypr_rules(config_path, args.bind)
 
         open_clients = get_open_clients()
         existing_addresses = {

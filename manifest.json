@@ -17,6 +17,77 @@
     "description": "Launch configured apps into silent workspaces on demand",
     "category": "Utilities",
     "allowMultiple": false,
-    "defaultSection": "left"
+    "defaultSection": "left",
+    "defaults": {
+      "configPath": "",
+      "icon": "",
+      "tooltip": "",
+      "notify": true,
+      "launchGraceSeconds": 20,
+      "keybind": "",
+      "defaultProfile": "",
+      "apps": ""
+    },
+    "schema": [
+      {
+        "key": "configPath",
+        "type": "path",
+        "label": "Config file",
+        "defaultValue": "",
+        "description": "Path to workspace-launcher.json (supports ~). Leave empty to use ~/.config/omarchy/workspace-launcher.json."
+      },
+      {
+        "key": "icon",
+        "type": "string",
+        "label": "Bar icon",
+        "defaultValue": "",
+        "description": "Override the bar icon. Leave empty to use the icon from the active profile or workspace-launcher.json."
+      },
+      {
+        "key": "tooltip",
+        "type": "string",
+        "label": "Tooltip",
+        "defaultValue": "",
+        "description": "Override the tooltip text. Leave empty to use the tooltip generated from the configured apps."
+      },
+      {
+        "key": "notify",
+        "type": "boolean",
+        "label": "Desktop notifications",
+        "defaultValue": true,
+        "description": "Override notifications when launching. When unset, the notify value from workspace-launcher.json is used."
+      },
+      {
+        "key": "launchGraceSeconds",
+        "type": "integer",
+        "label": "Launch grace period (seconds)",
+        "min": 0,
+        "max": 300,
+        "step": 1,
+        "defaultValue": 20,
+        "description": "Override how long repeated launches skip an app that is still starting. When unset, launchGraceSeconds from workspace-launcher.json is used."
+      },
+      {
+        "key": "keybind",
+        "type": "string",
+        "label": "Hyprland keybind",
+        "defaultValue": "",
+        "description": "Override the root Hyprland keybind (for example SUPER + SHIFT + W, max 64 chars). Leave empty to use workspace-launcher.json; set an explicit empty value to disable the keybind."
+      },
+      {
+        "key": "defaultProfile",
+        "type": "string",
+        "label": "Default profile",
+        "defaultValue": "",
+        "description": "Override the profile selected when no active profile is saved. Leave empty to use defaultProfile from workspace-launcher.json."
+      },
+      {
+        "key": "apps",
+        "type": "string",
+        "label": "Apps (advanced JSON)",
+        "defaultValue": "",
+        "description": "Optional JSON array of app entries overriding the root apps list in workspace-launcher.json (profiles still take precedence). The popup and setup wizard remain the primary editor for apps."
+      }
+    ]
   }
 }

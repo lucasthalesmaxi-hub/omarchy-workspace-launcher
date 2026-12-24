@@ -21,6 +21,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Installation diagnostics (`--doctor` / `--validate`):** `bin/generate-hypr-rules --doctor` checks the config file, schema, app executables, duplicate/invalid workspaces and selectors (`class`, `classAliases`, `initialClass`, `matchTitle`, `titleAliases`), `bin/*` permissions, external tools (`hyprctl`, `uwsm-app`, `notify-send`, `luac`), and whether `workspace-launcher.lua` exists and is loaded by `~/.config/hypr/hyprland.lua`. Supports `--json`, never writes or reloads Hyprland, and exits `1` when errors are found.
 - **Visual setup wizard in the popup:** when no apps are configured, the popup's **Visual setup wizard** button scans installed apps, lets you search and select them, then reorder the selection and choose each app's workspace before saving `workspace-launcher.json` through `--init --from-json --force` (with the same automatic backup and validation as the CLI). Success and errors are shown directly in the popup.
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
+- **Declarative widget settings:** `manifest.json` exposes `barWidget.defaults` and `barWidget.schema` for `configPath`, `icon`, `tooltip`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile` and advanced JSON `apps`, readable and writable with `omarchy bar set ltm.workspace-launcher ...` and available to Omarchy's settings UI. Explicit widget settings override `workspace-launcher.json`; unset fields keep using the config file.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
 - **In-popup app management:** edit any app's **name**, **workspace** and **window class**, remove an app (with confirmation), force-relaunch an app that is already open, refresh status on demand, and see warnings when an app's **executable is missing** or its **window class is not configured** — every change is saved through the same validation, backup and atomic-write path as the CLI.
 - **Localized (`i18n/`):** ships with English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`), following Omarchy's language live with English as fallback; `bin/launch-setup --lang en|pt|pt-BR|es` overrides notification language.
@@ -313,17 +314,56 @@ To force-relaunch an already-open app (bypassing open-window detection and the l
 
    Use `--write PATH` to write to a different file if your `hyprland.lua` loads rules from elsewhere (e.g. `~/.config/hypr/windows.lua`). Validate with `hyprctl configerrors` after reloading Hyprland.
 
-### Optional `shell.json` overrides
+### Widget settings (`barWidget.defaults` + `barWidget.schema`)
 
-You can override the icon, tooltip, or config file path directly on the widget entry:
+The plugin declares its widget settings in `manifest.json`, so they can be set
+with `omarchy bar set` or edited by Omarchy's settings UI. `workspace-launcher.json`
+remains the primary configuration (and the popup/setup wizard remains the
+primary editor for apps); any widget setting explicitly stored in `shell.json`
+overrides the matching value from the JSON config. Fields left unset keep using
+`workspace-launcher.json`, so existing configurations keep working unchanged.
+
+| Setting | Type | Default | Behavior |
+| --- | --- | --- | --- |
+| `configPath` | path | `""` | Config file path; accepts `~` and `~/...`. Empty uses `~/.config/omarchy/workspace-launcher.json`. |
+| `icon` | string | `""` | Overrides the bar icon (profile/config icon is used when empty). |
+| `tooltip` | string | `""` | Overrides the tooltip text (generated tooltip is used when empty). |
+| `notify` | boolean | `true` | Overrides `notify` from the config for launches. |
+| `launchGraceSeconds` | integer (`0`–`300`) | `20` | Overrides `launchGraceSeconds` from the config for launches. |
+| `keybind` | string | `""` | Overrides the root `keybind` when `launch-setup` auto-syncs the Lua rules for the default config. An explicit empty value disables the generated bind. |
+| `defaultProfile` | string | `""` | Overrides `defaultProfile` from the config when no active profile is saved. |
+| `apps` | string (JSON) | `""` | Advanced: a non-empty JSON array overriding the root `apps` list (profiles still take precedence). While active, inline edit/remove buttons are hidden because they edit the config file; use the popup/wizard or the JSON config to manage apps. |
+
+Scalar values are regular strings unless `--json` is passed; use `--json` for
+booleans, integers and the `apps` JSON array:
 
 ```bash
 omarchy bar set ltm.workspace-launcher icon "󱓞"
 omarchy bar set ltm.workspace-launcher tooltip "Work Setup"
 omarchy bar set ltm.workspace-launcher configPath "~/.config/omarchy/work-setup.json"
+omarchy bar set ltm.workspace-launcher notify false --json
+omarchy bar set ltm.workspace-launcher launchGraceSeconds 30 --json
+omarchy bar set ltm.workspace-launcher keybind "SUPER + SHIFT + W"
+omarchy bar set ltm.workspace-launcher defaultProfile "Work"
+omarchy bar set ltm.workspace-launcher apps '[{"name":"Chrome","command":["/usr/bin/google-chrome-stable"],"class":"google-chrome","workspace":1}]' --json
 ```
 
-`configPath` accepts `~` and `~/...` (expanded before reading the file and before calling `bin/launch-setup`).
+Invalid values (wrong type, out-of-range grace period, malformed keybind or
+invalid `apps` JSON) are ignored by the bar, which falls back to the config
+file; the CLI flags that receive the resolved overrides validate them and exit
+non-zero with a clear error. The widget forwards the active overrides to
+`bin/launch-setup` through `--notify` / `--no-notify`, `--launch-grace SECONDS`,
+`--bind KEYBIND` (empty string disables the bind) and `--apps-json JSON`, all of
+which can also be used manually for one run:
+
+```bash
+~/.config/omarchy/plugins/ltm.workspace-launcher/bin/launch-setup --app "Chrome" --no-notify
+~/.config/omarchy/plugins/ltm.workspace-launcher/bin/launch-setup --launch-grace 0
+~/.config/omarchy/plugins/ltm.workspace-launcher/bin/launch-setup --bind "SUPER + SHIFT + ALT + W"
+```
+
+`--bind` only affects the automatic Hyprland rules sync for the default config
+path (the same sync `launch-setup` already performs on launch).
 
 ### Diagnostics (`--doctor` / `--validate`)
 

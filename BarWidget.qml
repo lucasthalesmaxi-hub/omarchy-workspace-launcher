@@ -43,6 +43,55 @@ BarWidget {
     var url = String(Qt.resolvedUrl("examples/workspace-launcher.json"))
     return url.indexOf("file://") === 0 ? decodeURIComponent(url.slice(7)) : url
   }
+  readonly property var notifySettingRaw: root.setting("notify", undefined)
+  readonly property bool notifyOverrideActive: typeof root.notifySettingRaw === "boolean"
+  readonly property var launchGraceSettingRaw: root.setting("launchGraceSeconds", undefined)
+  readonly property bool launchGraceOverrideActive: typeof root.launchGraceSettingRaw === "number"
+    && isFinite(root.launchGraceSettingRaw)
+    && Math.floor(root.launchGraceSettingRaw) === root.launchGraceSettingRaw
+    && root.launchGraceSettingRaw >= 0
+    && root.launchGraceSettingRaw <= 300
+  readonly property bool hasKeybindSetting: {
+    var value = root.settings ? root.settings["keybind"] : undefined
+    return typeof value === "string"
+  }
+  readonly property string keybindSettingText: {
+    var raw = root.setting("keybind", "")
+    return typeof raw === "string" ? raw.trim() : ""
+  }
+  readonly property bool keybindSettingValid: root.keybindSettingText === ""
+    || (root.keybindSettingText.length <= 64 && !/[\u0000-\u001f\u007f"']/.test(root.keybindSettingText))
+  readonly property bool keybindOverrideActive: root.hasKeybindSetting && root.keybindSettingValid
+  readonly property string defaultProfileSetting: {
+    var raw = root.setting("defaultProfile", "")
+    if (typeof raw !== "string") return ""
+    var name = raw.trim()
+    if (name === "" || name.length > root.maxProfileNameLength || /[\u0000-\u001f\u007f]/.test(name)) return ""
+    return name
+  }
+  readonly property string appsSettingRaw: {
+    var raw = root.setting("apps", "")
+    return typeof raw === "string" ? raw.trim() : ""
+  }
+  readonly property string appsSettingJson: {
+    if (root.appsSettingRaw === "" || root.appsSettingRaw.length > 65536) return ""
+    try {
+      var data = JSON.parse(root.appsSettingRaw)
+      if (!Array.isArray(data) || data.length === 0) return ""
+      return JSON.stringify(data)
+    } catch (e) {
+      return ""
+    }
+  }
+  readonly property bool appsOverrideActive: root.profiles.length === 0 && root.appsSettingJson !== ""
+  readonly property var appsOverrideList: {
+    if (root.appsSettingJson === "") return []
+    try {
+      return root.parseApps(JSON.parse(root.appsSettingJson))
+    } catch (e) {
+      return []
+    }
+  }
 
   property var rootApps: []
   property var profiles: []
@@ -99,7 +148,7 @@ BarWidget {
 
   readonly property string activeProfileName: {
     if (root.profiles.length === 0) return ""
-    var candidates = [root.selectedProfileName, root.profileStateName, root.defaultProfileName, root.profiles[0].name]
+    var candidates = [root.selectedProfileName, root.profileStateName, root.defaultProfileSetting, root.defaultProfileName, root.profiles[0].name]
     for (var i = 0; i < candidates.length; i++) {
       var name = String(candidates[i] || "")
       if (name !== "" && root.profileExists(name)) return name
@@ -119,6 +168,7 @@ BarWidget {
       var profile = root.activeProfile
       return profile && profile.apps ? profile.apps : []
     }
+    if (root.appsOverrideActive) return root.appsOverrideList
     return root.rootApps
   }
 
@@ -365,6 +415,24 @@ BarWidget {
     root.applyProfile(root.profiles[next].name)
   }
 
+  function settingOverrideArgs() {
+    var args = []
+    if (root.notifyOverrideActive) args.push(root.notifySettingRaw === true ? "--notify" : "--no-notify")
+    if (root.launchGraceOverrideActive) {
+      args.push("--launch-grace")
+      args.push(String(root.launchGraceSettingRaw))
+    }
+    if (root.keybindOverrideActive) {
+      args.push("--bind")
+      args.push(root.keybindSettingText)
+    }
+    if (root.appsOverrideActive) {
+      args.push("--apps-json")
+      args.push(root.appsSettingJson)
+    }
+    return args
+  }
+
   function launcherCommand(extraArgs) {
     var cmd = Commons.Util.shellQuote(root.launcherScript)
     if (root.configuredPath !== "") {
@@ -372,6 +440,10 @@ BarWidget {
     }
     if (root.profiles.length > 0 && root.activeProfileName !== "") {
       cmd += " --profile " + Commons.Util.shellQuote(root.activeProfileName)
+    }
+    var overrides = root.settingOverrideArgs()
+    for (var j = 0; j < overrides.length; j++) {
+      cmd += " " + Commons.Util.shellQuote(overrides[j])
     }
     for (var i = 0; i < extraArgs.length; i++) {
       cmd += " " + Commons.Util.shellQuote(extraArgs[i])
@@ -412,7 +484,7 @@ BarWidget {
   }
 
   function openEditApp(index) {
-    if (root.mutationSaving) return
+    if (root.mutationSaving || root.appsOverrideActive) return
     var app = root.appByConfigIndex(index)
     if (!app) return
     root.removeConfirmIndex = 0
@@ -432,7 +504,7 @@ BarWidget {
   }
 
   function requestRemoveApp(index) {
-    if (root.mutationSaving) return
+    if (root.mutationSaving || root.appsOverrideActive) return
     var app = root.appByConfigIndex(index)
     if (!app) return
     root.editingAppIndex = 0
@@ -874,6 +946,8 @@ BarWidget {
       cmd.push("--profile")
       cmd.push(root.activeProfileName)
     }
+    var overrides = root.settingOverrideArgs()
+    for (var k = 0; k < overrides.length; k++) cmd.push(overrides[k])
     statusProcess.command = cmd
     statusProcess.running = true
   }
@@ -1639,6 +1713,7 @@ BarWidget {
                   spacing: Style.space(2)
 
                   PanelActionButton {
+                    visible: !root.appsOverrideActive
                     iconText: "✎"
                     size: Style.space(22)
                     focusable: false
@@ -1660,6 +1735,7 @@ BarWidget {
                   }
 
                   PanelActionButton {
+                    visible: !root.appsOverrideActive
                     iconText: "✕"
                     size: Style.space(22)
                     focusable: false

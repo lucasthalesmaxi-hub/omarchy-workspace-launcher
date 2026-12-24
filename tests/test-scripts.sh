@@ -1717,4 +1717,135 @@ grep -Fq '"keybind": "SUPER + SHIFT + W"' "$ROOT/README.md"
 grep -Fq '"profiles": [' "$ROOT/README.md"
 grep -Fq 'enforceWorkspace' "$ROOT/README.md"
 
+echo "29) Test declarative widget settings (manifest defaults/schema, overrides)"
+jq -e '.barWidget.defaults | type == "object"' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema | type == "array" and length == 8' "$ROOT/manifest.json" >/dev/null
+jq -e '(.barWidget.defaults | keys | length) == 8' "$ROOT/manifest.json" >/dev/null
+for SETTING_KEY in configPath icon tooltip notify launchGraceSeconds keybind defaultProfile apps; do
+  jq -e --arg key "$SETTING_KEY" '.barWidget.defaults | has($key)' "$ROOT/manifest.json" >/dev/null
+  jq -e --arg key "$SETTING_KEY" '[.barWidget.schema[] | select(.key == $key)] | length == 1' "$ROOT/manifest.json" >/dev/null
+  jq -e --arg key "$SETTING_KEY" '
+    .barWidget as $bw
+    | ($bw.schema[] | select(.key == $key)) as $field
+    | ($bw.defaults[$key] == $field.defaultValue)
+      and ($field.label | type == "string" and length > 0)
+      and ($field.description | type == "string" and length > 0)
+  ' "$ROOT/manifest.json" >/dev/null
+  grep -Fq "root.setting(\"$SETTING_KEY\"" "$ROOT/BarWidget.qml"
+done
+jq -e '.barWidget.schema | all(.[]; (.type == "string" or .type == "boolean" or .type == "integer" or .type == "enum" or .type == "path") and (.key | type == "string" and length > 0))' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.defaults.notify == true and .barWidget.defaults.launchGraceSeconds == 20' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "notify") | .type == "boolean"' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "launchGraceSeconds") | .type == "integer" and .min == 0 and .max == 300 and .step == 1' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "configPath") | .type == "path"' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "apps") | .type == "string"' "$ROOT/manifest.json" >/dev/null
+grep -Fq 'function settingOverrideArgs()' "$ROOT/BarWidget.qml"
+grep -Fq '"--notify"' "$ROOT/BarWidget.qml"
+grep -Fq '"--no-notify"' "$ROOT/BarWidget.qml"
+grep -Fq '"--launch-grace"' "$ROOT/BarWidget.qml"
+grep -Fq '"--bind"' "$ROOT/BarWidget.qml"
+grep -Fq '"--apps-json"' "$ROOT/BarWidget.qml"
+grep -Fq 'root.defaultProfileSetting' "$ROOT/BarWidget.qml"
+grep -Fq 'root.appsOverrideActive' "$ROOT/BarWidget.qml"
+grep -Fq 'visible: !root.appsOverrideActive' "$ROOT/BarWidget.qml"
+
+FUTURE_CFG="$TMP/future-settings.json"
+cat >"$FUTURE_CFG" <<'EOF'
+{
+  "notify": false,
+  "launchGraceSeconds": 60,
+  "apps": [
+    { "name": "Config App", "command": ["/bin/true"], "class": "config.App", "workspace": 1 }
+  ]
+}
+EOF
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+: >"$MOCK_NOTIFY_LOG"
+"$LAUNCH" --config "$FUTURE_CFG" --app "Config App" --notify --lang en >/dev/null
+grep -Fq -- "Launching: Config App" "$MOCK_NOTIFY_LOG"
+
+FUTURE_NOTIFY_CFG="$TMP/future-notify.json"
+cat >"$FUTURE_NOTIFY_CFG" <<'EOF'
+{
+  "notify": true,
+  "launchGraceSeconds": 60,
+  "apps": [
+    { "name": "Notify App", "command": ["/bin/true"], "class": "notify.App", "workspace": 1 }
+  ]
+}
+EOF
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+: >"$MOCK_NOTIFY_LOG"
+"$LAUNCH" --config "$FUTURE_NOTIFY_CFG" --app "Notify App" --no-notify --lang en >/dev/null
+test ! -s "$MOCK_NOTIFY_LOG"
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+"$LAUNCH" --config "$FUTURE_NOTIFY_CFG" --app "Notify App" --lang en >/dev/null
+grep -Fq -- "Launching: Notify App" "$MOCK_NOTIFY_LOG"
+: >"$MOCK_NOTIFY_LOG"
+"$LAUNCH" --config "$FUTURE_NOTIFY_CFG" --app "Notify App" --lang en >/dev/null
+grep -Fq -- "Already launching: Notify App" "$MOCK_NOTIFY_LOG"
+: >"$MOCK_NOTIFY_LOG"
+"$LAUNCH" --config "$FUTURE_NOTIFY_CFG" --app "Notify App" --launch-grace 0 --lang en >/dev/null
+grep -Fq -- "Launching: Notify App" "$MOCK_NOTIFY_LOG"
+if "$LAUNCH" --config "$FUTURE_NOTIFY_CFG" --dry-run --launch-grace -1 >/dev/null 2>&1; then
+  echo "expected negative --launch-grace to be rejected" >&2
+  exit 1
+fi
+if "$LAUNCH" --config "$FUTURE_NOTIFY_CFG" --dry-run --launch-grace nope >/dev/null 2>&1; then
+  echo "expected non-numeric --launch-grace to be rejected" >&2
+  exit 1
+fi
+
+OVERRIDE_JSON='[{"name":"Override App","command":["/bin/true"],"class":"override.App","workspace":4}]'
+OVERRIDE_DRY="$("$LAUNCH" --config "$FUTURE_CFG" --apps-json "$OVERRIDE_JSON" --dry-run --lang en)"
+jq -e '(.plan | length) == 1 and .plan[0].name == "Override App" and .plan[0].workspace == "4"' <<<"$OVERRIDE_DRY" >/dev/null
+jq -e '.launched == ["Override App"]' <<<"$OVERRIDE_DRY" >/dev/null
+OVERRIDE_STATUS="$("$LAUNCH" --config "$FUTURE_CFG" --apps-json "$OVERRIDE_JSON" --status --lang en)"
+jq -e 'type == "array" and length == 1 and .[0].name == "Override App" and .[0].workspace == "4"' <<<"$OVERRIDE_STATUS" >/dev/null
+for BAD_APPS_JSON in '[' '{"name":"X"}' '[]' '[{"bad":true}]'; do
+  if BAD_OUT="$("$LAUNCH" --config "$FUTURE_CFG" --apps-json "$BAD_APPS_JSON" --dry-run --lang en 2>/dev/null)"; then
+    echo "expected invalid --apps-json to be rejected: $BAD_APPS_JSON" >&2
+    exit 1
+  fi
+  jq -e '.error == "invalid_config"' <<<"$BAD_OUT" >/dev/null
+done
+
+cat >"$DEFAULT_JSON" <<'EOF'
+{
+  "notify": false,
+  "keybind": "SUPER + SHIFT + OLD",
+  "apps": [
+    { "name": "Bind App", "command": ["/bin/true"], "class": "bind.App", "workspace": 2 }
+  ]
+}
+EOF
+rm -f "$RULES_LUA" "$RULES_LUA".bak.*
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+: >"$MOCK_HYPRCTL_LOG"
+"$LAUNCH" --lang en --bind "SUPER + SHIFT + NEW" >/dev/null
+test -f "$RULES_LUA"
+grep -Fq 'o.bind("SUPER + SHIFT + NEW"' "$RULES_LUA"
+! grep -Fq 'SUPER + SHIFT + OLD' "$RULES_LUA"
+FUTURE_BACKUPS="$(find "$XDG_CONFIG_HOME/hypr" -maxdepth 1 -name 'workspace-launcher.lua.bak.*' | wc -l)"
+: >"$MOCK_HYPRCTL_LOG"
+"$LAUNCH" --lang en --bind "SUPER + SHIFT + NEW" --force >/dev/null
+! grep -Fxq -- "reload" "$MOCK_HYPRCTL_LOG"
+test "$(find "$XDG_CONFIG_HOME/hypr" -maxdepth 1 -name 'workspace-launcher.lua.bak.*' | wc -l)" -eq "$FUTURE_BACKUPS"
+: >"$MOCK_HYPRCTL_LOG"
+"$LAUNCH" --lang en --bind "" --force >/dev/null
+! grep -Fq 'o.bind(' "$RULES_LUA"
+grep -Fxq -- "reload" "$MOCK_HYPRCTL_LOG"
+if "$LAUNCH" --lang en --dry-run --bind 'BAD"QUOTE' >/dev/null 2>&1; then
+  echo "expected invalid --bind to be rejected" >&2
+  exit 1
+fi
+
+grep -Fq 'Future 1' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 1. Declarative settings in the manifest (defaults + schema)' "$ROOT/CHANGELOG.md"
+grep -Fq 'barWidget.defaults' "$ROOT/README.md"
+grep -Fq 'omarchy bar set ltm.workspace-launcher notify false --json' "$ROOT/README.md"
+grep -Fq -- '--no-notify' "$ROOT/README.md"
+grep -Fq -- '--launch-grace' "$ROOT/README.md"
+grep -Fq -- '--apps-json' "$ROOT/README.md"
+
 echo "All tests passed."
