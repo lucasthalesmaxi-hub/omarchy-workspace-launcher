@@ -47,6 +47,17 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
 
 For Arch/AUR packaging, build from [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD). It installs into Omarchy's system plugin tree; after installation, enable the widget for your user with `omarchy plugin enable ltm.workspace-launcher`.
 
+### Remove
+
+For a plugin installed with `omarchy plugin add`, disable and remove it with:
+
+```bash
+omarchy plugin disable ltm.workspace-launcher
+omarchy plugin remove ltm.workspace-launcher
+```
+
+For the AUR package, remove the system package with `sudo pacman -R omarchy-workspace-launcher`, then disable the plugin for each user with `omarchy plugin disable ltm.workspace-launcher` if it is still enabled.
+
 ## Requirements
 
 - Omarchy 4.5 / 4.6+ with the Quickshell bar.
