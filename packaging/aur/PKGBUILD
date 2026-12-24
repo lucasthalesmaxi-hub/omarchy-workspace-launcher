@@ -15,9 +15,10 @@ sha256sums=('SKIP')
 package() {
   cd "${srcdir}/omarchy-workspace-launcher"
   local plugin_dir="${pkgdir}/usr/share/omarchy/shell/plugins/community/ltm.workspace-launcher"
-  install -d "${plugin_dir}"/{bin,i18n,examples}
+  install -d "${plugin_dir}"/{bin,i18n,examples,lib}
   install -m 644 manifest.json README.md LICENSE Service.qml ServiceLink.js BarWidget.qml Settings.qml Edge.qml preview.png "${plugin_dir}/"
   cp -a i18n/. "${plugin_dir}/i18n/"
   cp -a examples/. "${plugin_dir}/examples/"
   install -m 755 bin/* "${plugin_dir}/bin/"
+  install -m 644 lib/*.py "${plugin_dir}/lib/"
 }

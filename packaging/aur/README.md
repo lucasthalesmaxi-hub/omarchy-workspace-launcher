@@ -18,5 +18,5 @@ makepkg
 Publish or update the AUR package by pushing `PKGBUILD` and the generated
 `.SRCINFO` to the AUR Git repository named `omarchy-workspace-launcher`. Keep
 the source tag immutable and verify that the package contents include the
-manifest, all QML/JS files, executables, translations, examples, preview and
-license.
+manifest, all QML/JS files, executables, `lib/*.py`, translations, examples,
+preview and license.

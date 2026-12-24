@@ -2810,6 +2810,7 @@ grep -Fq 'o.bind("SUPER + ALT + M", "Workspace Launcher Menu"' <<<"$MENU_BIND_LU
 grep -Fq 'bin/workspace-launcher-menu' <<<"$MENU_BIND_LUA"
 grep -Fq -- '--config' <<<"$MENU_BIND_LUA"
 bash -n "$ROOT/packaging/aur/PKGBUILD"
+grep -Fq 'install -m 644 lib/*.py "${plugin_dir}/lib/"' "$ROOT/packaging/aur/PKGBUILD"
 grep -Fq 'pkgver = 1.7.0' "$ROOT/packaging/aur/.SRCINFO"
 grep -Fq 'omarchy plugin enable ltm.workspace-launcher' "$ROOT/packaging/aur/README.md"
 
