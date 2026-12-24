@@ -1719,9 +1719,9 @@ grep -Fq 'enforceWorkspace' "$ROOT/README.md"
 
 echo "29) Test declarative widget settings (manifest defaults/schema, overrides)"
 jq -e '.barWidget.defaults | type == "object"' "$ROOT/manifest.json" >/dev/null
-jq -e '.barWidget.schema | type == "array" and length == 13' "$ROOT/manifest.json" >/dev/null
-jq -e '(.barWidget.defaults | keys | length) == 13' "$ROOT/manifest.json" >/dev/null
-for SETTING_KEY in configPath icon tooltip notify launchGraceSeconds keybind defaultProfile apps badge alertHighlight reminder reminderAfterHour reminderRepeatMinutes; do
+jq -e '.barWidget.schema | type == "array" and length == 14' "$ROOT/manifest.json" >/dev/null
+jq -e '(.barWidget.defaults | keys | length) == 14' "$ROOT/manifest.json" >/dev/null
+for SETTING_KEY in configPath icon tooltip notify launchGraceSeconds keybind defaultProfile apps badge alertHighlight reminder reminderAfterHour reminderRepeatMinutes edgeGesture; do
   jq -e --arg key "$SETTING_KEY" '.barWidget.defaults | has($key)' "$ROOT/manifest.json" >/dev/null
   jq -e --arg key "$SETTING_KEY" '[.barWidget.schema[] | select(.key == $key)] | length == 1' "$ROOT/manifest.json" >/dev/null
   jq -e --arg key "$SETTING_KEY" '
@@ -2504,5 +2504,56 @@ grep -Fq 'Future 10' "$ROOT/CHANGELOG.md"
 grep -Fq -- '- [x] 10. Accessibility (focus, keyboard navigation, screen reader)' "$ROOT/CHANGELOG.md"
 grep -Fq '### Accessibility' "$ROOT/README.md"
 grep -Fq 'Accessible.name' "$ROOT/README.md"
+
+echo "38) Test bar gestures: Shift+scroll workspace, drag app and edge popup"
+jq -e '.barWidget.defaults.edgeGesture == false' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "edgeGesture") | .type == "boolean" and .defaultValue == false' "$ROOT/manifest.json" >/dev/null
+grep -Fq 'readonly property bool edgeGestureEnabled' "$ROOT/BarWidget.qml"
+grep -Fq 'root.setting("edgeGesture"' "$ROOT/BarWidget.qml"
+grep -Fq 'Edge {' "$ROOT/BarWidget.qml"
+grep -Fq 'id: edgeDetector' "$ROOT/BarWidget.qml"
+grep -Fq 'property bool popupPeeking: false' "$ROOT/BarWidget.qml"
+grep -Fq 'id: edgeLeaveTimer' "$ROOT/BarWidget.qml"
+grep -Fq 'HoverHandler { id: popupHover }' "$ROOT/BarWidget.qml"
+grep -Fq 'onReached: if (!root.popupOpen && root.edgeGestureEnabled)' "$ROOT/BarWidget.qml"
+grep -Fq 'WheelHandler {' "$ROOT/BarWidget.qml"
+grep -Fq 'PointerDevice.Mouse | PointerDevice.TouchPad' "$ROOT/BarWidget.qml"
+grep -Fq 'root.handleBarWheel(event.angleDelta.y, event.modifiers)' "$ROOT/BarWidget.qml"
+grep -Fq 'function handleBarWheel(delta, modifiers)' "$ROOT/BarWidget.qml"
+grep -Fq 'Qt.ShiftModifier' "$ROOT/BarWidget.qml"
+grep -Fq 'function switchWorkspace(step)' "$ROOT/BarWidget.qml"
+grep -Fq 'Hyprland.dispatch("hl.dsp.focus({ workspace =' "$ROOT/BarWidget.qml"
+grep -Fq 'm+1' "$ROOT/BarWidget.qml"
+grep -Fq 'm-1' "$ROOT/BarWidget.qml"
+grep -Fq 'function queueBarWheel(delta)' "$ROOT/BarWidget.qml"
+grep -Fq 'id: wheelFallbackTimer' "$ROOT/BarWidget.qml"
+grep -Fq 'property int popupDraggingIndex: 0' "$ROOT/BarWidget.qml"
+grep -Fq 'property int popupDragTarget: 0' "$ROOT/BarWidget.qml"
+grep -Fq 'function cancelPopupDrag()' "$ROOT/BarWidget.qml"
+grep -Fq 'function updatePopupDragTarget(px, py)' "$ROOT/BarWidget.qml"
+grep -Fq 'function moveAppToWorkspace(index, workspace)' "$ROOT/BarWidget.qml"
+grep -Fq 'id: workspaceDropRow' "$ROOT/BarWidget.qml"
+grep -Fq 'id: popupDragGhost' "$ROOT/BarWidget.qml"
+grep -Fq 'onPositionChanged: function(mouse)' "$ROOT/BarWidget.qml"
+grep -Fq 'root.moveAppToWorkspace(appRow.index, target)' "$ROOT/BarWidget.qml"
+grep -Fq 'JSON.stringify({ workspace: ws })' "$ROOT/BarWidget.qml"
+grep -Fq 'root.mutationArgs()' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.moveToWorkspace' "$ROOT/BarWidget.qml"
+for I18N_FILE in "$ROOT"/i18n/*.json; do
+  jq -e 'has("popup.moveToWorkspace")' "$I18N_FILE" >/dev/null
+done
+test -f "$ROOT/Edge.qml"
+grep -Fq 'PanelWindow {' "$ROOT/Edge.qml"
+grep -Fq 'WlrLayershell.namespace: "omarchy-workspace-launcher-edge"' "$ROOT/Edge.qml"
+grep -Fq 'WlrLayershell.keyboardFocus: WlrKeyboardFocus.None' "$ROOT/Edge.qml"
+grep -Fq 'interval: 1000' "$ROOT/Edge.qml"
+grep -Fq 'signal reached()' "$ROOT/Edge.qml"
+grep -Fq 'Edge.qml' "$ROOT/.github/workflows/validate.yml"
+grep -Fq 'Edge.qml' "$ROOT/README.md"
+grep -Fq 'edgeGesture' "$ROOT/README.md"
+grep -Fq 'Shift+scroll' "$ROOT/README.md"
+grep -Fq 'Drag an app row' "$ROOT/README.md"
+grep -Fq 'Future 9' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 9. Extra bar gestures/interactions' "$ROOT/CHANGELOG.md"
 
 echo "All tests passed."

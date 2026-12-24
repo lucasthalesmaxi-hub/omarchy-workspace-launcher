@@ -134,6 +134,12 @@ BarWidget {
     afterHour: root.reminderAfterHour,
     repeatMinutes: root.reminderRepeatMinutes
   })
+  readonly property bool edgeGestureEnabled: {
+    var raw = root.setting("edgeGesture", false)
+    if (typeof raw === "boolean") return raw
+    if (typeof raw === "string") return !/^(false|0|no|off|)$/i.test(raw.trim())
+    return false
+  }
   onReminderConfigChanged: {
     if (root.svc && typeof root.svc.configureReminder === "function") root.svc.configureReminder(root.reminderConfig)
   }
@@ -159,6 +165,15 @@ BarWidget {
   property string popupQuery: ""
   property int popupSelectedIndex: 0
   property int lastWizardRequest: 0
+  property int popupDraggingIndex: 0
+  property int popupPressedIndex: 0
+  property int popupDragTarget: 0
+  property string popupDragLabel: ""
+  property var popupDragPoint: Qt.point(0, 0)
+  property point popupDragStart: Qt.point(0, 0)
+  property bool popupPeeking: false
+  property int pendingWheelDelta: 0
+  property real lastWheelHandlerAt: 0
   property var wizardCatalog: []
   property var wizardSelection: []
   property bool wizardDiscoverPending: false
@@ -843,8 +858,68 @@ BarWidget {
     }
   }
 
-  function handleBarWheel(delta) {
-    if (root.profiles.length >= 2 && delta !== 0) root.cycleProfile(delta < 0 ? 1 : -1)
+  function handleBarWheel(delta, modifiers) {
+    if (!delta) return
+    var shift = (Number(modifiers || 0) & Qt.ShiftModifier) !== 0
+    if (shift) {
+      root.switchWorkspace(delta < 0 ? 1 : -1)
+      return
+    }
+    if (root.profiles.length >= 2) root.cycleProfile(delta < 0 ? 1 : -1)
+  }
+
+  function switchWorkspace(step) {
+    if (!step) return
+    var target = step > 0 ? "m+1" : "m-1"
+    Hyprland.dispatch("hl.dsp.focus({ workspace = \"" + target + "\" })")
+  }
+
+  function queueBarWheel(delta) {
+    if (!delta || Date.now() - root.lastWheelHandlerAt < 60) return
+    root.pendingWheelDelta = delta
+    wheelFallbackTimer.restart()
+  }
+
+  function cancelPopupDrag() {
+    root.popupDraggingIndex = 0
+    root.popupPressedIndex = 0
+    root.popupDragTarget = 0
+    root.popupDragLabel = ""
+  }
+
+  function updatePopupDragTarget(px, py) {
+    if (!workspaceDropRow.visible || workspaceDropRow.width <= 0) {
+      root.popupDragTarget = 0
+      return
+    }
+    var local = workspaceDropRow.mapFromItem(popupKeys, px, py)
+    if (local.x < 0 || local.x > workspaceDropRow.width || local.y < 0 || local.y > workspaceDropRow.height) {
+      root.popupDragTarget = 0
+      return
+    }
+    var count = 10
+    var gap = workspaceDropRow.spacing
+    var slot = (workspaceDropRow.width - gap * (count - 1)) / count
+    var target = Math.floor(local.x / (slot + gap)) + 1
+    root.popupDragTarget = Math.max(1, Math.min(count, target))
+  }
+
+  function moveAppToWorkspace(index, workspace) {
+    if (root.mutationSaving || mutationProcess.running || root.appsOverrideActive) return
+    var app = root.appByConfigIndex(index)
+    if (!app) return
+    var ws = Number(workspace)
+    if (!isFinite(ws) || Math.floor(ws) !== ws || ws < 1 || ws > 99) return
+    var payload = JSON.stringify({ workspace: ws }) + "\n"
+    root.mutationSaving = true
+    root.mutationMode = "update"
+    root.mutationIndex = index
+    root.actionError = ""
+    root.resetMutationState()
+    root.mutationPayload = payload
+    mutationProcess.stdinEnabled = true
+    mutationProcess.command = root.mutationArgs()
+    mutationProcess.running = true
   }
 
   function warningsFor(name) {
@@ -1385,6 +1460,8 @@ BarWidget {
 
   function close() {
     root.popupOpen = false
+    root.popupPeeking = false
+    root.cancelPopupDrag()
   }
 
   onPopupOpenChanged: {
@@ -1406,6 +1483,8 @@ BarWidget {
       root.wizardNotice = ""
       root.popupQuery = ""
       root.popupSelectedIndex = 0
+      root.popupPeeking = false
+      root.cancelPopupDrag()
       root.closeEditApp()
       root.cancelRemoveApp()
     }
@@ -1671,7 +1750,7 @@ BarWidget {
       root.handleBarPress(mouseButton)
     }
     onWheelMoved: function(delta) {
-      root.handleBarWheel(delta)
+      root.queueBarWheel(delta)
     }
   }
 
@@ -1696,7 +1775,7 @@ BarWidget {
       root.handleBarPress(mouseButton)
     }
     onWheelMoved: function(delta) {
-      root.handleBarWheel(delta)
+      root.queueBarWheel(delta)
     }
   }
 
@@ -1711,6 +1790,49 @@ BarWidget {
     height: width
     radius: width / 2
     color: root.alertActive ? root.urgentColor : Commons.Color.accent
+  }
+
+  WheelHandler {
+    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+    onWheel: function(event) {
+      if (event.angleDelta.y === 0) return
+      root.lastWheelHandlerAt = Date.now()
+      wheelFallbackTimer.stop()
+      root.pendingWheelDelta = 0
+      root.handleBarWheel(event.angleDelta.y, event.modifiers)
+      event.accepted = true
+    }
+  }
+
+  Timer {
+    id: wheelFallbackTimer
+    interval: 0
+    repeat: false
+    onTriggered: {
+      if (root.pendingWheelDelta !== 0) {
+        var delta = root.pendingWheelDelta
+        root.pendingWheelDelta = 0
+        root.handleBarWheel(delta, 0)
+      }
+    }
+  }
+
+  Edge {
+    id: edgeDetector
+    readonly property var barWindow: button.QsWindow.window
+    screen: barWindow ? barWindow.screen : null
+    visible: root.edgeGestureEnabled && barWindow !== null && root.bar !== null && root.bar.position !== "right"
+    onReached: if (!root.popupOpen && root.edgeGestureEnabled) {
+      root.popupPeeking = true
+      root.popupOpen = true
+    }
+  }
+
+  Timer {
+    id: edgeLeaveTimer
+    interval: 350
+    running: root.popupPeeking && root.popupOpen && !edgeDetector.hovered && !popupHover.hovered
+    onTriggered: root.close()
   }
 
   KeyboardPanel {
@@ -1729,7 +1851,13 @@ BarWidget {
       anchors.fill: parent
       focus: true
       Keys.priority: Keys.BeforeItem
+      HoverHandler { id: popupHover }
       Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Escape && root.popupDraggingIndex > 0) {
+          root.cancelPopupDrag()
+          event.accepted = true
+          return
+        }
         if (event.key === Qt.Key_Escape) {
           if (root.wizardOpen) root.closeWizard()
           else if (root.editingAppIndex > 0 && !root.mutationSaving) root.closeEditApp()
@@ -2003,6 +2131,58 @@ BarWidget {
           opacity: 0.7
           font.family: Style.font.family
           font.pixelSize: Style.font.bodySmall
+        }
+
+        Column {
+          visible: root.popupDraggingIndex > 0
+          width: parent.width
+          spacing: Style.space(4)
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            text: strings.t("popup.moveToWorkspace")
+            color: Commons.Color.popups.text
+            opacity: 0.75
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
+
+          Row {
+            id: workspaceDropRow
+            width: parent.width
+            spacing: Style.space(2)
+
+            Repeater {
+              model: 10
+
+              Rectangle {
+                id: workspaceDropChip
+                required property int index
+                readonly property int ws: workspaceDropChip.index + 1
+                readonly property bool targeted: root.popupDragTarget === ws
+                width: (workspaceDropRow.width - workspaceDropRow.spacing * 9) / 10
+                height: Style.space(24)
+                radius: Style.space(4)
+                color: workspaceDropChip.targeted
+                  ? Commons.Color.accent
+                  : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                border.width: workspaceDropChip.targeted ? Math.max(1, Style.space(1)) : 0
+                border.color: Commons.Color.background
+
+                Text {
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: Commons.I18n.formatNumber(workspaceDropChip.ws)
+                  color: workspaceDropChip.targeted ? Commons.Color.background : Commons.Color.popups.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+              }
+            }
+          }
         }
 
         Text {
@@ -2341,11 +2521,42 @@ BarWidget {
               id: appRowArea
               anchors.fill: parent
               hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
+              cursorShape: root.popupDraggingIndex === appRow.index ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+              onPressed: function(mouse) {
+                root.cancelPopupDrag()
                 root.popupSelectedIndex = appRow.index
-                root.launchApp(appRow.modelData.name)
+                root.popupPressedIndex = appRow.index
+                root.popupDragStart = Qt.point(mouse.x, mouse.y)
               }
+              onPositionChanged: function(mouse) {
+                if (!pressed || root.appsOverrideActive || root.mutationSaving) return
+                if (root.popupDraggingIndex === 0) {
+                  if (root.popupPressedIndex !== appRow.index) return
+                  var dx = mouse.x - root.popupDragStart.x
+                  var dy = mouse.y - root.popupDragStart.y
+                  if (Math.sqrt(dx * dx + dy * dy) < Style.space(8)) return
+                  root.popupDraggingIndex = appRow.index
+                  root.popupDragLabel = appRow.modelData.name
+                  root.popupDragTarget = 0
+                }
+                if (root.popupDraggingIndex === appRow.index) {
+                  var point = popupKeys.mapFromItem(appRowArea, mouse.x, mouse.y)
+                  root.popupDragPoint = Qt.point(point.x, point.y)
+                  root.updatePopupDragTarget(point.x, point.y)
+                }
+              }
+              onReleased: function(mouse) {
+                var wasDragging = root.popupDraggingIndex === appRow.index
+                var wasPressed = root.popupPressedIndex === appRow.index
+                var target = root.popupDragTarget
+                root.cancelPopupDrag()
+                if (wasDragging) {
+                  if (target > 0) root.moveAppToWorkspace(appRow.index, target)
+                } else if (wasPressed) {
+                  root.launchApp(appRow.modelData.name)
+                }
+              }
+              onCanceled: root.cancelPopupDrag()
             }
 
             Column {
@@ -3349,6 +3560,30 @@ BarWidget {
               }
             }
           }
+        }
+      }
+
+      Rectangle {
+        id: popupDragGhost
+        visible: root.popupDraggingIndex > 0
+        x: Math.max(0, Math.min(popupKeys.width - width, root.popupDragPoint.x + Style.space(10)))
+        y: Math.max(0, Math.min(popupKeys.height - height, root.popupDragPoint.y - Style.space(12)))
+        width: popupDragGhostText.implicitWidth + Style.space(16)
+        height: Style.space(24)
+        radius: Style.space(5)
+        color: Commons.Color.accent
+        opacity: 0.92
+        z: 1000
+
+        Text {
+          id: popupDragGhostText
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: root.popupDragLabel
+          color: Commons.Color.background
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
         }
       }
       }

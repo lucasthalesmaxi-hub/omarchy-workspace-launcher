@@ -13,6 +13,37 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+- **Future 9 — Extra bar gestures and interactions**
+  - New `WheelHandler` on the bar widget receives wheel modifiers:
+    plain scroll keeps cycling profiles, while **Shift+scroll** switches
+    Hyprland workspaces relative to the monitor via
+    `Hyprland.dispatch("hl.dsp.focus({ workspace = ... })")` with `m+1`/`m-1`.
+    A zero-delay fallback preserves profile scrolling if the pointer handler
+    does not see a wheel event.
+  - Popup app rows are now draggable: starting a drag shows a localized
+    "Drag to a workspace" strip with workspace chips 1–10 and a ghost label;
+    the targeted chip highlights and dropping calls
+    `moveAppToWorkspace(index, ws)` (JSON `{workspace: ws}` through the existing
+    `--update-app`, backup/atomic write, config reload and status refresh).
+    Releasing without dragging still launches the app; `Esc` cancels the drag;
+    dragging is disabled while a JSON `apps` override is active.
+  - New manifest widget setting `edgeGesture` (`boolean`, default `false`):
+    new `Edge.qml` (`PanelWindow`, 1 px right screen edge, top layer, no
+    keyboard focus) emits `reached` after one second of hover and opens the
+    popup in peeking mode; `BarWidget.qml` closes it after 350 ms once the
+    pointer leaves the edge and popup, and disables the edge when the bar sits
+    on the right edge.
+  - New localized key `popup.moveToWorkspace` in `en`, `pt-BR` and `es`; CI
+    `qmllint` and README validation now lint `Edge.qml`; README documents the
+    gestures, drag-and-drop workspace change and edge-gesture setting.
+  - Block 29 updated for the 14 manifest settings and new block 38 validates
+    the wheel/shift workspace hooks, drag-and-drop hooks, edge detector,
+    i18n key, workflow/docs markers and accessibility parity.
+  - Final validation (2026-12-24): 38 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` on `BarWidget.qml`, `Service.qml`,
+    `Settings.qml` and `Edge.qml`, and `omarchy agent look plugin .` passed
+    locally.
+
 ### Changed
 
 ### Fixed
@@ -569,7 +600,7 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - [x] 6. One-command support report (`--support-report`)
 - [x] 7. Named scenes/presets and safe restore
 - [x] 8. Reminders/scheduling
-- [ ] 9. Extra bar gestures/interactions
+- [x] 9. Extra bar gestures/interactions
 - [x] 10. Accessibility (focus, keyboard navigation, screen reader)
 
 ## [1.0.0] - 2026-12-23

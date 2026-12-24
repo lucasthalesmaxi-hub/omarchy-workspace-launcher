@@ -13,6 +13,7 @@
   "popup.scenes": "Scenes",
   "popup.profileTooltip": "Switch to profile %1",
   "popup.sceneTooltip": "Launch scene: %1",
+  "popup.moveToWorkspace": "Drag to a workspace",
   "wizard.moveUp": "Move up",
   "wizard.moveDown": "Move down",
   "wizard.workspaceDecrease": "Decrease workspace",

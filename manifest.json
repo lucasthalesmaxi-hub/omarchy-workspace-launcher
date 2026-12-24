@@ -36,7 +36,8 @@
       "alertHighlight": true,
       "reminder": "Off",
       "reminderAfterHour": 9,
-      "reminderRepeatMinutes": 60
+      "reminderRepeatMinutes": 60,
+      "edgeGesture": false
     },
     "schema": [
       {
@@ -149,6 +150,13 @@
         "step": 5,
         "defaultValue": 60,
         "description": "In Repeat mode, minutes between reminders while the setup is still not launched or silenced (5-720)."
+      },
+      {
+        "key": "edgeGesture",
+        "type": "boolean",
+        "label": "Open popup at screen edge",
+        "defaultValue": false,
+        "description": "Hold the pointer against the right screen edge for one second to open the popup; moving away closes it again. Disabled automatically when the bar is on the right edge."
       }
     ]
   }

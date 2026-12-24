@@ -30,6 +30,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Named scenes and safe restore:** optional top-level `scenes` groups named app sets independent of profiles (`launch-setup --scene Dev`, comma-separated/repeated scenes, compose with `--profile Work`; popup scene chips; rules include scene apps). `--list-backups [--json]` lists timestamped config backups and `--restore-backup PATH|latest` validates and restores one safely, backing up the current config first.
 - **Daily setup reminder:** optional `reminder` setting (`Off`, `Once`, `Repeat`) reminds you with `notify-send` when today's setup has not been launched yet, after `reminderAfterHour` and (in Repeat mode) every `reminderRepeatMinutes`; `omarchy-shell ltm.workspace-launcher silence` or `launch-setup --reminder-silence` silences the rest of the day, and launching the setup or having configured apps open cancels the reminder automatically.
 - **Accessibility:** every popup and settings-panel control is keyboard reachable (Tab / Shift+Tab, Enter/Space to activate, arrows/search in the popup), has visible focus borders, localized tooltips and Qt Quick `Accessible.role` / `Accessible.name` / `Accessible.description` metadata for screen readers; all display text uses `Text.PlainText`.
+- **Bar gestures:** scroll cycles profiles as before; **Shift+scroll** on the icon switches workspaces (`hl.dsp.focus` `m+1`/`m-1`); **drag an app row** in the popup onto the workspace strip (1–10) to move that app to another workspace through `--update-app`; optional **edge gesture** (`edgeGesture`, default off) opens the popup by holding the pointer against the right screen edge for one second (closes when the pointer leaves).
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
 - **In-popup app management:** edit any app's **name**, **workspace** and **window class**, remove an app (with confirmation), force-relaunch an app that is already open, refresh status on demand, and see warnings when an app's **executable is missing** or its **window class is not configured** — every change is saved through the same validation, backup and atomic-write path as the CLI.
 - **Localized (`i18n/`):** ships with English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`), following Omarchy's language live with English as fallback; `bin/launch-setup --lang en|pt|pt-BR|es` overrides notification language.
@@ -414,6 +415,7 @@ overrides the matching value from the JSON config. Fields left unset keep using
 | `reminder` | enum (`Off`, `Once`, `Repeat`) | `Off` | Daily setup reminder: `Once` notifies once per day after `reminderAfterHour` if the setup has not been launched today; `Repeat` repeats every `reminderRepeatMinutes` until launched or silenced. See [Daily setup reminders](#daily-setup-reminders). |
 | `reminderAfterHour` | integer (`0`–`23`) | `9` | Local hour after which the daily reminder may fire. |
 | `reminderRepeatMinutes` | integer (`5`–`720`) | `60` | In `Repeat` mode, minutes between reminders while today's setup is still not launched/silenced. |
+| `edgeGesture` | boolean | `false` | Opens the popup when the pointer is held against the right screen edge for one second (`Edge.qml`); closes it when the pointer leaves both the edge and popup. Disabled automatically when the bar is on the right edge. |
 
 Scalar values are regular strings unless `--json` is passed; use `--json` for
 booleans, integers and the `apps` JSON array:
@@ -655,6 +657,39 @@ the settings panel:
   `Text.PlainText` (no rich-text/markup interpretation of config or window
   data), validated by the test suite.
 
+### Bar gestures and interactions
+
+Extra gestures on the bar icon and in the popup:
+
+- **Scroll (no modifier):** cycles the active profile when 2+ profiles are
+  configured (existing behavior).
+- **Shift+scroll on the bar icon:** switches Hyprland workspaces relative to
+  the current monitor using `hl.dsp.focus({ workspace = "m+1" })` /
+  `"m-1"` (the same direction as Omarchy's `SUPER + TAB` / `SUPER + SHIFT +
+  TAB` bindings). A `WheelHandler` reads the wheel modifiers; a short fallback
+  keeps plain scrolling working even if the handler does not see an event.
+- **Drag an app row to another workspace:** start dragging an app row in the
+  popup; a "Drag to a workspace" strip with workspace chips 1–10 appears along
+  with a ghost label, and the chip under the pointer highlights. Dropping on a
+  chip updates that app's `workspace` through the same validated
+  `bin/generate-hypr-rules --update-app INDEX` path used by the inline editor
+  (timestamped backup + atomic write, status refresh and "App updated" notice).
+  Releasing without dragging launches the app as a click does; `Esc` cancels a
+  drag. Dragging is disabled while the read-only JSON `apps` setting override
+  is active.
+- **Edge gesture to open the popup:** enable `edgeGesture` and hold the pointer
+  against the right screen edge for one second:
+
+  ```bash
+  omarchy bar set ltm.workspace-launcher edgeGesture true --json
+  ```
+
+  `Edge.qml` (`PanelWindow`, 1 px at the right edge, top layer, never keyboard
+  focused) emits `reached` after one second of hover. The popup opens in
+  peeking mode and closes again after 350 ms once the pointer leaves both the
+  edge and the popup. It is automatically disabled when the bar is on the right
+  edge.
+
 ### Diagnostics (`--doctor` / `--validate`)
 
 Run a read-only diagnosis of the installation and configuration:
@@ -800,6 +835,7 @@ omarchy plugin validate .
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" BarWidget.qml
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Service.qml
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Settings.qml
+qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Edge.qml
 ./tests/test-scripts.sh
 ```
 

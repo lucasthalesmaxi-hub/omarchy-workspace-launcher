@@ -64,4 +64,5 @@ jobs:
               "$qmllint_bin" -I /omarchy/shell /work/BarWidget.qml
               "$qmllint_bin" -I /omarchy/shell /work/Service.qml
               "$qmllint_bin" -I /omarchy/shell /work/Settings.qml
+              "$qmllint_bin" -I /omarchy/shell /work/Edge.qml
             '
