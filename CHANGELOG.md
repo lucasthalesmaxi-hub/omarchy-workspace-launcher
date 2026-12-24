@@ -25,12 +25,31 @@ e o projeto usa versionamento semântico.
   - Testes automatizados para `--from-json` (sucesso, backup, recusa de
     sobrescrita, JSON inválido, workspace inválido e combinações de flags
     inválidas) e checagens estáticas dos ganchos do assistente no QML.
-- Documentação do assistente visual e da flag `--from-json` no `README.md`.
+- **Melhoria 2 — Comando de diagnóstico `--doctor` / `--validate`**
+  - Novas flags aliases `--doctor` e `--validate` em `bin/generate-hypr-rules`,
+    com saída humana legível e `--json` para automação.
+  - Validação somente leitura do config: existência/leitura, JSON, schema
+    (`notify`, `icon`, `launchGraceSeconds`, `keybind`, `defaultProfile`,
+    `apps` e `profiles`), workspaces inválidos/duplicados e classes ou títulos
+    duplicados em cada lista de apps.
+  - Verificação dos executáveis de cada app, permissões de execução de
+    `bin/*`, ferramentas externas (`hyprctl`, `uwsm-app`, `notify-send`, `luac`)
+    e integração das regras geradas (`workspace-launcher.lua` existente e
+    `require("hypr.workspace-launcher")` em `hyprland.lua`).
+  - Código de saída `0` quando não há erros e `1` quando há problemas; avisos
+    (regras não geradas, require ausente, ferramentas opcionais ausentes) não
+    interrompem o comando. `--doctor` nunca grava arquivos, cria backups ou
+    recarrega o Hyprland.
+  - Testes automatizados cobrindo config válido, modo `--json`, aliases,
+    ausência de escrita/reload, avisos, JSON quebrado, schema inválido,
+    executable ausente, workspaces/classes duplicados e conflitos de flags.
+- Documentação do assistente visual, da flag `--from-json` e do diagnóstico
+  `--doctor`/`--validate` no `README.md`.
 
 ## Progresso das melhorias (`MELHORIAS.txt`)
 
 - [x] 1. Assistente visual de configuração no popup
-- [ ] 2. Comando de diagnóstico `--doctor` / `--validate`
+- [x] 2. Comando de diagnóstico `--doctor` / `--validate`
 - [ ] 3. Correspondência flexível de janelas por aplicativo
 - [ ] 4. Templates, presets e pré-visualização
 - [ ] 5. CI no GitHub Actions

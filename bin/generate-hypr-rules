@@ -727,6 +727,433 @@ def write_init_config(dest: Path, apps_query: str | None, force: bool) -> None:
     write_config_destination(dest, config, force)
 
 
+def add_doctor_check(
+    checks: list[dict],
+    name: str,
+    status: str,
+    message: str,
+) -> None:
+    checks.append({"name": name, "status": status, "message": message})
+
+
+def doctor_diagnose_app_list(
+    raw_apps: object,
+    scope: str,
+    checks: list[dict],
+    executable_targets: list[tuple[str, str]],
+) -> list[dict]:
+    if not isinstance(raw_apps, list):
+        add_doctor_check(checks, f"schema:{scope}", "error", f"{scope}: 'apps' must be a JSON array")
+        return []
+    if len(raw_apps) > MAX_APPS:
+        add_doctor_check(
+            checks,
+            f"limit:{scope}",
+            "warning",
+            f"{scope}: {len(raw_apps)} app entries found; only the first {MAX_APPS} are used",
+        )
+    apps: list[dict] = []
+    seen_workspaces: dict[str, str] = {}
+    seen_classes: dict[str, str] = {}
+    seen_titles: dict[str, str] = {}
+    for index, entry in enumerate(raw_apps, 1):
+        label = f"{scope} app #{index}"
+        if not isinstance(entry, dict):
+            add_doctor_check(checks, f"app:{scope}:{index}", "error", f"{label}: entry must be an object")
+            continue
+        errors: list[str] = []
+        name = clean_string(entry.get("name"))
+        display = name or f"#{index}"
+        if not name:
+            errors.append("missing or invalid 'name'")
+        if not valid_command(entry.get("command")):
+            errors.append("invalid or missing 'command'")
+        else:
+            executable_targets.append((f"{scope}/{display}", entry["command"][0]))
+
+        raw_class = entry.get("class")
+        win_class = ""
+        if raw_class is not None:
+            if not isinstance(raw_class, str):
+                errors.append("'class' must be a string")
+            else:
+                win_class = raw_class.strip()
+                if win_class and any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in win_class):
+                    errors.append("'class' contains control characters")
+                    win_class = ""
+
+        raw_title = entry.get("matchTitle")
+        match_title = ""
+        if raw_title is not None:
+            if not isinstance(raw_title, str):
+                errors.append("'matchTitle' must be a string")
+            else:
+                match_title = normalize_match_title(raw_title)
+                if raw_title.strip() and not match_title:
+                    errors.append(
+                        "invalid 'matchTitle' (empty, too long or containing control characters)"
+                    )
+                elif raw_title and not raw_title.strip():
+                    errors.append("'matchTitle' must not be blank")
+
+        if not win_class and not match_title:
+            errors.append("needs 'class' or 'matchTitle'")
+
+        target = workspace_target(entry.get("workspace"))
+        if not target:
+            errors.append("invalid or missing 'workspace'")
+
+        raw_process = entry.get("process")
+        if raw_process is not None and not isinstance(raw_process, str):
+            errors.append("'process' must be a string")
+
+        if errors:
+            for message in errors:
+                add_doctor_check(checks, f"app:{scope}:{index}", "error", f"{label} ({display}): {message}")
+            continue
+
+        parsed = parse_rule_app(entry)
+        if parsed is None:
+            add_doctor_check(checks, f"app:{scope}:{index}", "error", f"{label} ({display}): invalid app entry")
+            continue
+        apps.append(parsed)
+
+        ws_key = str(parsed["workspace"]).strip().split()[0]
+        if ws_key in seen_workspaces:
+            add_doctor_check(
+                checks,
+                f"workspace:{scope}:{index}",
+                "error",
+                f"{scope}: duplicate workspace '{ws_key}' used by {seen_workspaces[ws_key]} and {display}",
+            )
+        else:
+            seen_workspaces[ws_key] = display
+
+        if win_class:
+            if win_class in seen_classes:
+                add_doctor_check(
+                    checks,
+                    f"class:{scope}:{index}",
+                    "error",
+                    f"{scope}: duplicate class '{win_class}' used by {seen_classes[win_class]} and {display}",
+                )
+            else:
+                seen_classes[win_class] = display
+        if match_title:
+            if match_title in seen_titles:
+                add_doctor_check(
+                    checks,
+                    f"title:{scope}:{index}",
+                    "error",
+                    f"{scope}: duplicate matchTitle '{match_title}' used by {seen_titles[match_title]} and {display}",
+                )
+            else:
+                seen_titles[match_title] = display
+    return apps
+
+
+def doctor_diagnose_config(
+    data: dict,
+    checks: list[dict],
+    executable_targets: list[tuple[str, str]],
+) -> None:
+    if "notify" in data and not isinstance(data.get("notify"), bool):
+        add_doctor_check(checks, "schema:notify", "error", "'notify' must be a boolean")
+    if "icon" in data and not isinstance(data.get("icon"), str):
+        add_doctor_check(checks, "schema:icon", "error", "'icon' must be a string")
+    if "launchGraceSeconds" in data:
+        grace_raw = data.get("launchGraceSeconds")
+        if isinstance(grace_raw, bool) or not isinstance(grace_raw, (int, float)):
+            add_doctor_check(checks, "schema:launchGraceSeconds", "error", "'launchGraceSeconds' must be a number")
+        else:
+            grace_value = float(grace_raw)
+            if not math.isfinite(grace_value) or grace_value < 0 or grace_value > 300:
+                add_doctor_check(
+                    checks,
+                    "schema:launchGraceSeconds",
+                    "error",
+                    "'launchGraceSeconds' must be between 0 and 300",
+                )
+    if "keybind" in data and data.get("keybind") is not None:
+        if not normalize_keybind(data.get("keybind")):
+            add_doctor_check(
+                checks,
+                "schema:keybind",
+                "error",
+                "invalid 'keybind' value (max 64 chars, no quotes or control characters)",
+            )
+
+    default_profile = ""
+    if "defaultProfile" in data and data.get("defaultProfile") is not None:
+        default_profile = strict_profile_name(data.get("defaultProfile"))
+        if not default_profile:
+            add_doctor_check(
+                checks,
+                "schema:defaultProfile",
+                "error",
+                "'defaultProfile' must be a non-empty string up to 40 characters",
+            )
+
+    profiles_raw = data.get("profiles")
+    profile_names: set[str] = set()
+    valid_profiles_count = 0
+    valid_profile_apps = 0
+    if profiles_raw is not None:
+        if not isinstance(profiles_raw, list):
+            add_doctor_check(checks, "schema:profiles", "error", "'profiles' must be a JSON array")
+        else:
+            if len(profiles_raw) > MAX_PROFILES:
+                add_doctor_check(
+                    checks,
+                    "limit:profiles",
+                    "warning",
+                    f"profiles: {len(profiles_raw)} entries found; only the first {MAX_PROFILES} are used",
+                )
+            for index, entry in enumerate(profiles_raw, 1):
+                label = f"profile #{index}"
+                if not isinstance(entry, dict):
+                    add_doctor_check(checks, f"profile:{index}", "error", f"{label}: entry must be an object")
+                    continue
+                name = strict_profile_name(entry.get("name"))
+                profile_name_ok = False
+                if not name:
+                    add_doctor_check(
+                        checks,
+                        f"profile:{index}",
+                        "error",
+                        f"{label}: missing or invalid 'name' (non-empty string up to 40 characters)",
+                    )
+                elif name in profile_names:
+                    add_doctor_check(
+                        checks,
+                        f"profile:{index}",
+                        "error",
+                        f"{label}: duplicate profile name '{name}'",
+                    )
+                else:
+                    profile_names.add(name)
+                    profile_name_ok = True
+                profile_scope = f"profile:{name or index}"
+                apps_raw = entry.get("apps")
+                if not isinstance(apps_raw, list):
+                    add_doctor_check(
+                        checks,
+                        f"schema:{profile_scope}",
+                        "error",
+                        f"{profile_scope}: 'apps' must be a JSON array",
+                    )
+                    continue
+                parsed = doctor_diagnose_app_list(apps_raw, profile_scope, checks, executable_targets)
+                valid_profile_apps += len(parsed)
+                if profile_name_ok:
+                    valid_profiles_count += 1
+
+    root_raw = data.get("apps")
+    valid_root_apps = 0
+    if root_raw is not None:
+        if not isinstance(root_raw, list):
+            add_doctor_check(checks, "schema:apps", "error", "'apps' must be a JSON array")
+        else:
+            valid_root_apps = len(doctor_diagnose_app_list(root_raw, "apps", checks, executable_targets))
+    elif profiles_raw is None:
+        add_doctor_check(checks, "schema:apps", "error", "'apps' must be a JSON array")
+
+    effective_apps = valid_profile_apps if valid_profiles_count > 0 else valid_root_apps
+    if effective_apps == 0:
+        add_doctor_check(checks, "schema:apps", "error", "no valid apps configured")
+
+    if profiles_raw is not None and isinstance(profiles_raw, list) and len(profiles_raw) > 0:
+        if default_profile and profile_names and default_profile not in profile_names:
+            add_doctor_check(
+                checks,
+                "schema:defaultProfile",
+                "warning",
+                f"'defaultProfile' references unknown profile '{default_profile}'",
+            )
+        if default_profile and not profile_names:
+            add_doctor_check(
+                checks,
+                "schema:defaultProfile",
+                "warning",
+                "'defaultProfile' is set but no valid profiles are configured",
+            )
+
+
+def doctor_check_bin_permissions(checks: list[dict]) -> None:
+    bin_dir = Path(__file__).resolve().parent
+    if not bin_dir.is_dir():
+        add_doctor_check(checks, "bin:permissions", "error", f"bin directory not found: {bin_dir}")
+        return
+    if not (bin_dir / "launch-setup").is_file():
+        add_doctor_check(checks, "bin:files", "error", f"missing bin/launch-setup in {bin_dir}")
+    try:
+        entries = sorted(bin_dir.iterdir(), key=lambda item: item.name)
+    except OSError as exc:
+        add_doctor_check(checks, "bin:permissions", "error", f"cannot read bin directory: {exc}")
+        return
+    non_executable = [
+        path.name
+        for path in entries
+        if path.is_file() and not path.name.startswith(".") and not os.access(path, os.X_OK)
+    ]
+    if non_executable:
+        add_doctor_check(
+            checks,
+            "bin:permissions",
+            "error",
+            "scripts without execute permission: " + ", ".join(non_executable),
+        )
+    else:
+        add_doctor_check(checks, "bin:permissions", "ok", f"bin/* scripts are executable ({bin_dir})")
+
+
+def doctor_check_tools(checks: list[dict]) -> None:
+    tools = (
+        ("hyprctl", "error", "required for open-window detection and workspace enforcement"),
+        ("uwsm-app", "warning", "optional; launch-setup falls back to direct detached launch"),
+        ("notify-send", "warning", "optional; notifications are skipped when missing"),
+        ("luac", "warning", "optional; used to validate generated Lua rules"),
+    )
+    for tool, missing_status, note in tools:
+        found = shutil.which(tool)
+        if found:
+            add_doctor_check(checks, f"tool:{tool}", "ok", f"{tool}: found ({found})")
+        else:
+            add_doctor_check(checks, f"tool:{tool}", missing_status, f"{tool}: not found in PATH ({note})")
+
+
+def doctor_check_rules(checks: list[dict]) -> None:
+    rules_path = DEFAULT_OUTPUT
+    if not rules_path.is_file():
+        add_doctor_check(
+            checks,
+            "rules:file",
+            "warning",
+            f"generated rules file not found: {rules_path} (run generate-hypr-rules --write)",
+        )
+    else:
+        try:
+            readable = rules_path.stat().st_size > 0 and bool(rules_path.read_text(encoding="utf-8", errors="replace").strip())
+        except OSError:
+            readable = False
+        if readable:
+            add_doctor_check(checks, "rules:file", "ok", f"generated rules file exists: {rules_path}")
+        else:
+            add_doctor_check(
+                checks,
+                "rules:file",
+                "warning",
+                f"generated rules file is empty or unreadable: {rules_path}",
+            )
+
+    hyprland_path = config_home() / "hypr" / "hyprland.lua"
+    if not hyprland_path.is_file():
+        add_doctor_check(
+            checks,
+            "rules:loaded",
+            "warning",
+            f"hyprland.lua not found: {hyprland_path} (add require(\"hypr.workspace-launcher\"))",
+        )
+        return
+    try:
+        text = hyprland_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        add_doctor_check(checks, "rules:loaded", "warning", f"cannot read {hyprland_path}: {exc}")
+        return
+    require_re = re.compile(r'require\s*\(\s*["\']hypr\.workspace-launcher["\']\s*\)')
+    found = False
+    for line in text.splitlines():
+        code = line.split("--", 1)[0]
+        if require_re.search(code):
+            found = True
+            break
+    if found:
+        add_doctor_check(checks, "rules:loaded", "ok", f"hyprland.lua loads the generated rules ({hyprland_path})")
+    else:
+        add_doctor_check(
+            checks,
+            "rules:loaded",
+            "warning",
+            f"require(\"hypr.workspace-launcher\") not found in {hyprland_path}",
+        )
+
+
+def run_doctor(config_path: Path) -> dict:
+    checks: list[dict] = []
+    executable_targets: list[tuple[str, str]] = []
+    config_loaded = False
+    errors_before_schema = 0
+
+    if not config_path.exists():
+        add_doctor_check(checks, "config", "error", f"config file not found: {config_path}")
+    elif not config_path.is_file():
+        add_doctor_check(checks, "config", "error", f"config path is not a regular file: {config_path}")
+    else:
+        try:
+            size = config_path.stat().st_size
+            if size > MAX_CONFIG_BYTES:
+                add_doctor_check(checks, "config", "error", "config file is too large")
+            else:
+                raw_text = config_path.read_text(encoding="utf-8")
+                data = json.loads(raw_text)
+                config_loaded = True
+        except json.JSONDecodeError as exc:
+            add_doctor_check(checks, "config:json", "error", f"invalid JSON: {exc}")
+        except (OSError, UnicodeError) as exc:
+            add_doctor_check(checks, "config", "error", f"cannot read config file: {exc}")
+
+        if config_loaded:
+            add_doctor_check(checks, "config", "ok", f"config loaded: {config_path}")
+            if not isinstance(data, dict):
+                add_doctor_check(checks, "config:json", "error", "top-level JSON value must be an object")
+            else:
+                add_doctor_check(checks, "config:json", "ok", "valid JSON object")
+                errors_before_schema = sum(1 for item in checks if item["status"] == "error")
+                doctor_diagnose_config(data, checks, executable_targets)
+                if sum(1 for item in checks if item["status"] == "error") == errors_before_schema:
+                    add_doctor_check(checks, "config:schema", "ok", "config schema is valid")
+
+    for label, binary in executable_targets:
+        if not executable_exists(binary):
+            add_doctor_check(
+                checks,
+                f"executable:{label}",
+                "error",
+                f"{label}: executable not found: {binary}",
+            )
+    if executable_targets and not any(item["status"] == "error" and item["name"].startswith("executable:") for item in checks):
+        add_doctor_check(checks, "executables", "ok", f"all {len(executable_targets)} configured app executables were found")
+
+    doctor_check_bin_permissions(checks)
+    doctor_check_tools(checks)
+    doctor_check_rules(checks)
+
+    summary = {
+        "ok": sum(1 for item in checks if item["status"] == "ok"),
+        "warnings": sum(1 for item in checks if item["status"] == "warning"),
+        "errors": sum(1 for item in checks if item["status"] == "error"),
+    }
+    return {
+        "ok": summary["errors"] == 0,
+        "config": str(config_path),
+        "checks": checks,
+        "summary": summary,
+    }
+
+
+def print_doctor_human(report: dict) -> None:
+    print("Workspace Launcher doctor")
+    print(f"Config: {report['config']}")
+    labels = {"ok": "OK", "warning": "WARN", "error": "FAIL"}
+    for item in report["checks"]:
+        print(f"[{labels.get(item['status'], item['status'])}] {item['name']}: {item['message']}")
+    summary = report["summary"]
+    print(
+        f"Summary: {summary['ok']} ok, {summary['warnings']} warning(s), "
+        f"{summary['errors']} error(s) -> {'OK' if report['ok'] else 'PROBLEMS FOUND'}"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate Hyprland Lua silent workspace rules from config.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to workspace-launcher.json")
@@ -768,9 +1195,38 @@ def main() -> int:
     )
     parser.add_argument("--force", action="store_true", help="With --init: overwrite existing PATH after a timestamped backup")
     parser.add_argument("--bind", default=None, metavar="KEYBIND", help="Override the root JSON 'keybind' for generated Lua rules")
+    parser.add_argument(
+        "--doctor",
+        "--validate",
+        dest="doctor",
+        action="store_true",
+        help="Diagnose config, app executables, tools, permissions and Hyprland rule integration without writing or reloading anything",
+    )
+    parser.add_argument("--json", action="store_true", help="With --doctor: print the report as JSON")
     args = parser.parse_args()
 
     try:
+        if args.json and not args.doctor:
+            raise ValueError("--json requires --doctor/--validate")
+        if args.doctor:
+            conflicting = (
+                args.init is not None
+                or args.from_json
+                or args.apps is not None
+                or args.discover is not None
+                or args.write is not None
+                or args.bind is not None
+                or args.profile is not None
+                or args.force
+            )
+            if conflicting:
+                raise ValueError("--doctor/--validate cannot be combined with other action flags")
+            report = run_doctor(args.config.expanduser())
+            if args.json:
+                print(json.dumps(report, indent=2, ensure_ascii=False))
+            else:
+                print_doctor_human(report)
+            return 0 if report["ok"] else 1
         if args.from_json:
             if args.init is None:
                 raise ValueError("--from-json requires --init")

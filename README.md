@@ -14,6 +14,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Delayed window matching:** per-app `matchTitle` (exact Hyprland window title) and optional post-launch `enforceWorkspace` fallback move windows that appear late or change class/title after mapping.
 - **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config, deduplicating rules shared by profiles.
 - **App autodiscovery (`.desktop`):** `bin/generate-hypr-rules --discover [QUERY]` scans XDG/Flatpak `.desktop` entries and prints their `name`, `command`, `class`, `classSource` and `desktopId` as JSON; `--init [PATH]` writes a ready-to-use config from installed apps.
+- **Installation diagnostics (`--doctor` / `--validate`):** `bin/generate-hypr-rules --doctor` checks the config file, schema, app executables, duplicate/invalid workspaces and selectors, `bin/*` permissions, external tools (`hyprctl`, `uwsm-app`, `notify-send`, `luac`), and whether `workspace-launcher.lua` exists and is loaded by `~/.config/hypr/hyprland.lua`. Supports `--json`, never writes or reloads Hyprland, and exits `1` when errors are found.
 - **Visual setup wizard in the popup:** when no apps are configured, the popup's **Visual setup wizard** button scans installed apps, lets you search and select them, then reorder the selection and choose each app's workspace before saving `workspace-launcher.json` through `--init --from-json --force` (with the same automatic backup and validation as the CLI). Success and errors are shown directly in the popup.
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
@@ -180,6 +181,36 @@ omarchy bar set ltm.workspace-launcher configPath "~/.config/omarchy/work-setup.
 ```
 
 `configPath` accepts `~` and `~/...` (expanded before reading the file and before calling `bin/launch-setup`).
+
+### Diagnóstico (`--doctor` / `--validate`)
+
+Run a read-only diagnosis of the installation and configuration:
+
+```bash
+GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
+
+"$GEN" --doctor
+"$GEN" --validate
+"$GEN" --doctor --config ~/.config/omarchy/work-setup.json
+"$GEN" --doctor --json
+```
+
+`--doctor` and `--validate` are aliases. The report checks:
+
+- config file existence/readability, valid JSON and schema validation (`notify`,
+  `icon`, `launchGraceSeconds`, `keybind`, `defaultProfile`, `apps`, `profiles`);
+- invalid or duplicate workspaces, duplicate classes and duplicate `matchTitle`
+  values within each app list;
+- whether each configured app executable exists (`PATH` or absolute path);
+- execute permission of `bin/*` scripts;
+- external tools used by the flow: `hyprctl`, `uwsm-app`, `notify-send`, `luac`;
+- whether `~/.config/hypr/workspace-launcher.lua` exists and
+  `~/.config/hypr/hyprland.lua` contains `require("hypr.workspace-launcher")`.
+
+Errors fail with exit code `1`; warnings (such as missing generated rules,
+missing `hyprland.lua` require, or optional tools not installed) are shown but
+do not fail the diagnosis. `--doctor` never writes files, creates backups or
+reloads Hyprland. Use `--json` for machine-readable output in automation.
 
 ## Validation & Tests
 

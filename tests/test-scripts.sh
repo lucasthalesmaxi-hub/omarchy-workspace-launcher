@@ -958,4 +958,95 @@ grep -Fq 'wizardBuildConfig' "$ROOT/BarWidget.qml"
 grep -Fq 'popup.wizard' "$ROOT/BarWidget.qml"
 grep -Fq 'wizard.saved' "$ROOT/BarWidget.qml"
 
+echo "21) Test --doctor/--validate diagnostics"
+DOC_CFG="$TMP/doctor-cfg"
+mkdir -p "$DOC_CFG/omarchy" "$DOC_CFG/hypr"
+cat >"$DOC_CFG/omarchy/workspace-launcher.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    { "name": "Doctor App One", "command": ["/bin/true"], "class": "doctor.One", "workspace": 1 },
+    { "name": "Doctor App Two", "command": ["/bin/true"], "class": "doctor.Two", "workspace": 2 }
+  ]
+}
+EOF
+printf '%s\n' '-- generated rules' >"$DOC_CFG/hypr/workspace-launcher.lua"
+printf '%s\n' 'require("hypr.workspace-launcher")' >"$DOC_CFG/hypr/hyprland.lua"
+DOC_OUT="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$DOC_CFG/omarchy/workspace-launcher.json" --doctor)"
+grep -Fq '[OK] config:schema: config schema is valid' <<<"$DOC_OUT"
+! grep -Fq '[FAIL]' <<<"$DOC_OUT"
+grep -Fq 'Summary: 11 ok, 0 warning(s), 0 error(s) -> OK' <<<"$DOC_OUT"
+DOC_JSON="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$DOC_CFG/omarchy/workspace-launcher.json" --validate --json)"
+jq -e '.ok == true and .summary.errors == 0 and .summary.warnings == 0 and (.checks | length == 11)' <<<"$DOC_JSON" >/dev/null
+jq -e '.checks[] | select(.name == "tool:hyprctl" and .status == "ok")' <<<"$DOC_JSON" >/dev/null
+jq -e '.checks[] | select(.name == "executables" and .status == "ok")' <<<"$DOC_JSON" >/dev/null
+
+: >"$MOCK_HYPRCTL_LOG"
+BEFORE_RULES="$(cat "$DOC_CFG/hypr/workspace-launcher.lua")"
+XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$DOC_CFG/omarchy/workspace-launcher.json" --doctor >/dev/null
+test ! -s "$MOCK_HYPRCTL_LOG"
+test "$(cat "$DOC_CFG/hypr/workspace-launcher.lua")" = "$BEFORE_RULES"
+test "$(find "$DOC_CFG/hypr" -maxdepth 1 -name '*.bak.*' | wc -l)" -eq 0
+
+# Missing rules/hyprland require are warnings, not fatal errors.
+DOC_WARN_CFG="$TMP/doctor-warn-cfg"
+mkdir -p "$DOC_WARN_CFG/omarchy"
+cp "$DOC_CFG/omarchy/workspace-launcher.json" "$DOC_WARN_CFG/omarchy/workspace-launcher.json"
+DOC_WARN_JSON="$(XDG_CONFIG_HOME="$DOC_WARN_CFG" "$GEN" --config "$DOC_WARN_CFG/omarchy/workspace-launcher.json" --doctor --json)"
+jq -e '.ok == true and .summary.errors == 0 and .summary.warnings >= 2' <<<"$DOC_WARN_JSON" >/dev/null
+jq -e '.checks[] | select(.name == "rules:file" and .status == "warning")' <<<"$DOC_WARN_JSON" >/dev/null
+jq -e '.checks[] | select(.name == "rules:loaded" and .status == "warning")' <<<"$DOC_WARN_JSON" >/dev/null
+test ! -e "$DOC_WARN_CFG/hypr/workspace-launcher.lua"
+
+# Missing config, broken JSON and schema errors exit 1.
+if DOC_MISSING="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$TMP/doctor-missing.json" --doctor --json 2>/dev/null)"; then
+  echo "expected --doctor to fail for missing config" >&2
+  exit 1
+fi
+jq -e '.ok == false and (.checks[] | select(.name == "config" and .status == "error"))' <<<"$DOC_MISSING" >/dev/null
+printf '{"apps": [' >"$TMP/doctor-broken.json"
+if DOC_BROKEN="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$TMP/doctor-broken.json" --doctor --json 2>/dev/null)"; then
+  echo "expected --doctor to fail for broken JSON" >&2
+  exit 1
+fi
+jq -e '.ok == false and (.checks[] | select(.name == "config:json" and .status == "error"))' <<<"$DOC_BROKEN" >/dev/null
+
+cat >"$TMP/doctor-bad.json" <<'EOF'
+{
+  "notify": "yes",
+  "launchGraceSeconds": 999,
+  "keybind": "BAD\"KEY",
+  "apps": [
+    { "name": "Missing Binary", "command": ["/nonexistent/doctor-test"], "class": "same.Class", "workspace": 1 },
+    { "name": "Broken Workspace", "command": ["/bin/true"], "class": "same.Class", "workspace": 0 },
+    { "name": "Duplicate Workspace", "command": ["/bin/true"], "class": "other.Class", "workspace": 1 },
+    { "name": "Duplicate Class", "command": ["/bin/true"], "class": "same.Class", "workspace": 2 }
+  ]
+}
+EOF
+if DOC_BAD_OUT="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$TMP/doctor-bad.json" --doctor 2>&1)"; then
+  echo "expected --doctor to fail for invalid schema/executables/duplicates" >&2
+  exit 1
+fi
+grep -Fq "'notify' must be a boolean" <<<"$DOC_BAD_OUT"
+grep -Fq "'launchGraceSeconds' must be between 0 and 300" <<<"$DOC_BAD_OUT"
+grep -Fq "invalid 'keybind' value" <<<"$DOC_BAD_OUT"
+grep -Fq "invalid or missing 'workspace'" <<<"$DOC_BAD_OUT"
+grep -Fq "duplicate workspace '1'" <<<"$DOC_BAD_OUT"
+grep -Fq "duplicate class 'same.Class'" <<<"$DOC_BAD_OUT"
+grep -Fq 'executable not found: /nonexistent/doctor-test' <<<"$DOC_BAD_OUT"
+DOC_PROFILES_JSON="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$TMP/profiles.json" --doctor --json)"
+jq -e '.ok == true and .summary.errors == 0' <<<"$DOC_PROFILES_JSON" >/dev/null
+
+# --doctor/--validate conflicts and --json without --doctor are rejected.
+if XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$TMP/doctor-bad.json" --doctor --write "$TMP/doctor-never.lua" >/dev/null 2>&1; then
+  echo "expected --doctor with --write to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/doctor-never.lua"
+if XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$TMP/doctor-bad.json" --json >/dev/null 2>&1; then
+  echo "expected --json without --doctor to fail" >&2
+  exit 1
+fi
+
 echo "All tests passed."
