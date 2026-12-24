@@ -341,7 +341,8 @@ GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
 `--doctor` and `--validate` are aliases. The report checks:
 
 - config file existence/readability, valid JSON and schema validation (`notify`,
-  `icon`, `launchGraceSeconds`, `keybind`, `defaultProfile`, `apps`, `profiles`);
+  `icon`, `launchGraceSeconds`, `keybind`, `defaultProfile`, `apps`, `profiles`,
+  `configVersion`);
 - invalid or duplicate workspaces, duplicate class selectors (`class`,
   `classAliases`, `initialClass`) and duplicate titles (`matchTitle`,
   `titleAliases`) within each app list, plus invalid alias arrays/entries;
@@ -355,6 +356,38 @@ Errors fail with exit code `1`; warnings (such as missing generated rules,
 missing `hyprland.lua` require, or optional tools not installed) are shown but
 do not fail the diagnosis. `--doctor` never writes files, creates backups or
 reloads Hyprland. Use `--json` for machine-readable output in automation.
+
+### Configuration schema versioning and migration
+
+The configuration file (`workspace-launcher.json`) has its own optional
+`configVersion` integer, independent from `schemaVersion` in `manifest.json`
+(which describes the plugin manifest, not the user config). The current config
+version is `1`; a config without `configVersion` is treated as legacy version
+`1`, so older configurations keep working unchanged.
+
+When a future release needs to change the config schema incompatibly, it will
+bump `configVersion` and ship a migration step. `bin/generate-hypr-rules
+--migrate` upgrades a config in place — stamping `configVersion`, running any
+pending migration steps, validating the result, creating a timestamped backup
+and writing atomically:
+
+```bash
+GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
+
+# Stamp/upgrade the default config to the current configVersion (with backup)
+"$GEN" --migrate
+
+# Migrate a specific config file
+"$GEN" --config ~/.config/omarchy/work-setup.json --migrate
+```
+
+`--migrate` is a no-op (no write, no backup) when the config is already at the
+current version. A config whose `configVersion` is newer than this plugin
+supports is rejected by `--migrate`, `--doctor`, `--import`, `--update-app`,
+`--remove-app`, `--preview`/`--write` and `bin/launch-setup`, so a downgraded
+plugin never silently misreads a newer config. `--doctor` reports a missing
+`configVersion` as a warning (suggesting `--migrate`) and an unsupported one as
+an error.
 
 ## Validation & Tests
 
@@ -387,7 +420,12 @@ Every release:
 2. moves the `[Unreleased]` entries in `CHANGELOG.md` into a dated `## [X.Y.Z] - YYYY-MM-DD` section (listing features, fixes and any schema changes);
 3. is published as an annotated `vX.Y.Z` git tag and a matching [GitHub Release](https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/releases) pointing at the release commit.
 
-Configuration compatibility is tracked separately: `schemaVersion: 1` remains current, and the optional fields added in 1.1.0 (`classAliases`, `initialClass`, `titleAliases`) do not require migrating 1.0.0 configurations.
+Configuration compatibility is tracked separately: the config's optional
+`configVersion` (currently `1`, see [Configuration schema versioning and
+migration](#configuration-schema-versioning-and-migration)) governs migration,
+while `schemaVersion: 1` remains the current plugin manifest schema. The
+optional fields added in 1.1.0 (`classAliases`, `initialClass`, `titleAliases`)
+do not require migrating 1.0.0 configurations.
 
 ## Changelog
 

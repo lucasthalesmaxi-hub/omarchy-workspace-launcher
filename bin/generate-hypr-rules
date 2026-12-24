@@ -33,6 +33,11 @@ MAX_DESKTOP_BYTES = 524_288
 MAX_DISCOVERY_APPS = 2048
 MIN_ENFORCE_TIMEOUT_SECONDS = 1.0
 MAX_ENFORCE_TIMEOUT_SECONDS = 30.0
+
+# Version of the workspace-launcher.json schema. Configs without a
+# `configVersion` field are treated as version 1 (legacy). `schemaVersion` in
+# manifest.json is the plugin manifest schema and is unrelated to this value.
+CURRENT_CONFIG_VERSION = 1
 REGEX_META = set(r"\.^$*+?()[]{}|")
 XDG_FIELD_CODES = {"%u", "%U", "%f", "%F", "%i", "%c", "%k", "%%"}
 FIELD_CODE_RE = re.compile(r"%(?:[uUfFick%])")
@@ -84,6 +89,53 @@ def normalize_keybind(value: object) -> str:
 
 def shell_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
+
+
+def config_version(data: object) -> int:
+    """Return the effective configVersion, treating a missing field as 1.
+
+    Raises ValueError for a non-positive integer or any non-integer type so a
+    malformed version never silently falls back to legacy.
+    """
+    if not isinstance(data, dict):
+        return CURRENT_CONFIG_VERSION
+    raw = data.get("configVersion")
+    if raw is None:
+        return 1
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise ValueError("'configVersion' must be a positive integer")
+    return raw
+
+
+# Ordered migration steps keyed by the version they migrate *from*. Each step
+# receives and returns the full config dict. New incompatible schema versions
+# add an entry here so old configs upgrade step-by-step instead of breaking.
+MIGRATIONS: dict[int, "object"] = {
+    # 1: migrate_config_v1_to_v2,
+}
+
+
+def apply_config_migrations(data: dict, from_version: int) -> tuple[dict, bool]:
+    """Run every migration from `from_version` up to the current version."""
+    version = from_version
+    changed = False
+    while version < CURRENT_CONFIG_VERSION:
+        step = MIGRATIONS.get(version)
+        if step is None:
+            raise ValueError(f"no migration path from configVersion {version}")
+        data = step(data)
+        version += 1
+        changed = True
+    return data, changed
+
+
+def ensure_supported_config_version(data: object) -> int:
+    version = config_version(data)
+    if version > CURRENT_CONFIG_VERSION:
+        raise ValueError(
+            f"configVersion {version} is newer than this plugin supports (max {CURRENT_CONFIG_VERSION})"
+        )
+    return version
 
 
 def executable_exists(binary: str) -> bool:
@@ -1114,6 +1166,36 @@ def doctor_diagnose_config(
     checks: list[dict],
     executable_targets: list[tuple[str, str]],
 ) -> None:
+    if "configVersion" in data:
+        raw_version = data.get("configVersion")
+        if isinstance(raw_version, bool) or not isinstance(raw_version, int) or raw_version < 1:
+            add_doctor_check(
+                checks,
+                "schema:configVersion",
+                "error",
+                "'configVersion' must be a positive integer",
+            )
+        elif raw_version > CURRENT_CONFIG_VERSION:
+            add_doctor_check(
+                checks,
+                "schema:configVersion",
+                "error",
+                f"configVersion {raw_version} is newer than this plugin supports (max {CURRENT_CONFIG_VERSION})",
+            )
+        else:
+            add_doctor_check(
+                checks,
+                "schema:configVersion",
+                "ok",
+                f"configVersion {raw_version} is up to date",
+            )
+    else:
+        add_doctor_check(
+            checks,
+            "schema:configVersion",
+            "warning",
+            "configVersion is not set (treated as 1); run --migrate to stamp it",
+        )
     if "notify" in data and not isinstance(data.get("notify"), bool):
         add_doctor_check(checks, "schema:notify", "error", "'notify' must be a boolean")
     if "icon" in data and not isinstance(data.get("icon"), str):
@@ -1240,6 +1322,7 @@ def validate_full_config(data: object) -> None:
     """Validate a complete workspace-launcher config without touching the system."""
     if not isinstance(data, dict):
         raise ValueError("top-level JSON value must be an object")
+    ensure_supported_config_version(data)
     raw_apps = data.get("apps")
     if isinstance(raw_apps, list) and len(raw_apps) > MAX_APPS:
         raise ValueError(f"too many 'apps' entries (max {MAX_APPS})")
@@ -1639,6 +1722,22 @@ def print_doctor_human(report: dict) -> None:
     )
 
 
+def run_migrate(config_path: Path) -> None:
+    data = load_json_config_file(config_path)
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    from_version = ensure_supported_config_version(data)
+    migrated, changed = apply_config_migrations(data, from_version)
+    if data.get("configVersion") != CURRENT_CONFIG_VERSION:
+        data["configVersion"] = CURRENT_CONFIG_VERSION
+        changed = True
+    if not changed:
+        print(f"Config is already at configVersion {CURRENT_CONFIG_VERSION} ({config_path}).")
+        return
+    write_config_destination(config_path, data, True)
+    print(f"Migrated config from version {from_version} to {CURRENT_CONFIG_VERSION} ({config_path}).")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate Hyprland Lua silent workspace rules from config.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to workspace-launcher.json")
@@ -1719,6 +1818,11 @@ def main() -> int:
         help="With --config [--profile NAME]: remove the 1-based app entry INDEX (timestamped backup + atomic write)",
     )
     parser.add_argument(
+        "--migrate",
+        action="store_true",
+        help="Migrate --config to the current configVersion, stamping the field and writing with a timestamped backup when changed",
+    )
+    parser.add_argument(
         "--preview",
         "--dry-run",
         dest="preview",
@@ -1740,6 +1844,29 @@ def main() -> int:
     try:
         if args.json and not args.doctor:
             raise ValueError("--json requires --doctor/--validate")
+        if args.migrate:
+            conflicting = (
+                args.init is not None
+                or args.from_json
+                or args.apps is not None
+                or args.discover is not None
+                or args.running
+                or args.write is not None
+                or args.bind is not None
+                or args.profile is not None
+                or args.force
+                or args.template is not None
+                or args.import_path is not None
+                or args.export is not None
+                or args.preview
+                or args.update_app is not None
+                or args.remove_app is not None
+                or args.doctor
+            )
+            if conflicting:
+                raise ValueError("--migrate cannot be combined with other action flags")
+            run_migrate(args.config.expanduser())
+            return 0
         if args.update_app is not None or args.remove_app is not None:
             if args.update_app is not None and args.remove_app is not None:
                 raise ValueError("--update-app and --remove-app cannot be combined")
@@ -1757,6 +1884,7 @@ def main() -> int:
                 or args.export is not None
                 or args.preview
                 or args.doctor
+                or args.migrate
             )
             if conflicting:
                 raise ValueError("--update-app/--remove-app cannot be combined with other action flags")
@@ -1786,6 +1914,7 @@ def main() -> int:
                 or args.preview
                 or args.update_app is not None
                 or args.remove_app is not None
+                or args.migrate
             )
             if conflicting:
                 raise ValueError("--doctor/--validate cannot be combined with other action flags")
@@ -1816,6 +1945,7 @@ def main() -> int:
                 or args.template is not None
                 or args.export is not None
                 or args.preview
+                or args.migrate
             )
             if conflicting:
                 raise ValueError("--import cannot be combined with other action flags")
@@ -1837,6 +1967,7 @@ def main() -> int:
                 or args.template is not None
                 or args.import_path is not None
                 or args.preview
+                or args.migrate
             )
             if conflicting:
                 raise ValueError("--export cannot be combined with other action flags")
@@ -1852,6 +1983,7 @@ def main() -> int:
             or args.from_json
             or args.apps is not None
             or args.template is not None
+            or args.migrate
         ):
             raise ValueError("--preview/--dry-run cannot be combined with other action flags")
         if args.from_json:

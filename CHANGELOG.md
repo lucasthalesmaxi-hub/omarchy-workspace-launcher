@@ -61,6 +61,27 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     and the new CLI flags.
   - Final validation (2026-12-24): 26 test blocks in `tests/test-scripts.sh`,
     `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally.
+- **Improvement 9 — Config schema versioning and migration**
+  - New optional `configVersion` integer in the configuration JSON, kept
+    separate from `schemaVersion` in `manifest.json`. The current config version
+    is `1`; a config without `configVersion` is treated as legacy version `1`,
+    so existing configurations keep working unchanged.
+  - `bin/generate-hypr-rules` gains `--migrate`, which upgrades a config in
+    place: stamps `configVersion`, runs any pending migration steps, validates
+    the result, creates a timestamped backup and writes atomically. It is a
+    no-op (no write, no backup) when the config is already current.
+  - A `configVersion` newer than the plugin supports is rejected by `--migrate`,
+    `--doctor`, `--import`, `--update-app`, `--remove-app`, `--preview`/`--write`
+    and `bin/launch-setup`, so a downgraded plugin never misreads a newer config.
+  - `--doctor` now reports a missing `configVersion` as a warning (suggesting
+    `--migrate`) and an unsupported value as an error.
+  - Block 27 of `tests/test-scripts.sh` covers legacy stamping and backup,
+    no-op re-migration, rejection of newer/invalid `configVersion` values
+    (`--migrate`, `--doctor`, `--import`, `launch-setup`) and `--migrate`
+    action-flag conflicts; block 21 updated for the new `configVersion`
+    doctor check. `README.md` documents the schema versioning and `--migrate`.
+  - Final validation (2026-12-24): 27 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally.
 
 ### Changed
 
@@ -246,7 +267,7 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - [x] 6. Versioning, changelog and releases
 - [x] 7. More languages
 - [x] 8. More actions in the popup
-- [ ] 9. Config schema versioning/migration
+- [x] 9. Config schema versioning/migration
 - [ ] 10. Troubleshooting documentation
 
 ## [1.0.0] - 2026-12-23

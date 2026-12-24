@@ -976,6 +976,7 @@ mkdir -p "$DOC_CFG/omarchy" "$DOC_CFG/hypr"
 cat >"$DOC_CFG/omarchy/workspace-launcher.json" <<'EOF'
 {
   "notify": false,
+  "configVersion": 1,
   "apps": [
     { "name": "Doctor App One", "command": ["/bin/true"], "class": "doctor.One", "workspace": 1 },
     { "name": "Doctor App Two", "command": ["/bin/true"], "class": "doctor.Two", "workspace": 2 }
@@ -987,9 +988,9 @@ printf '%s\n' 'require("hypr.workspace-launcher")' >"$DOC_CFG/hypr/hyprland.lua"
 DOC_OUT="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$DOC_CFG/omarchy/workspace-launcher.json" --doctor)"
 grep -Fq '[OK] config:schema: config schema is valid' <<<"$DOC_OUT"
 ! grep -Fq '[FAIL]' <<<"$DOC_OUT"
-grep -Fq 'Summary: 11 ok, 0 warning(s), 0 error(s) -> OK' <<<"$DOC_OUT"
+grep -Fq 'Summary: 12 ok, 0 warning(s), 0 error(s) -> OK' <<<"$DOC_OUT"
 DOC_JSON="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$DOC_CFG/omarchy/workspace-launcher.json" --validate --json)"
-jq -e '.ok == true and .summary.errors == 0 and .summary.warnings == 0 and (.checks | length == 11)' <<<"$DOC_JSON" >/dev/null
+jq -e '.ok == true and .summary.errors == 0 and .summary.warnings == 0 and (.checks | length == 12)' <<<"$DOC_JSON" >/dev/null
 jq -e '.checks[] | select(.name == "tool:hyprctl" and .status == "ok")' <<<"$DOC_JSON" >/dev/null
 jq -e '.checks[] | select(.name == "executables" and .status == "ok")' <<<"$DOC_JSON" >/dev/null
 
@@ -1624,5 +1625,83 @@ grep -Fq 'popup.refresh' "$ROOT/BarWidget.qml"
 grep -Fq 'popup.warning.missingExecutable' "$ROOT/BarWidget.qml"
 grep -Fq 'popup.warning.unknownClass' "$ROOT/BarWidget.qml"
 grep -Fq 'mutationProcess' "$ROOT/BarWidget.qml"
+
+echo "27) Test config schema versioning and migration (configVersion, --migrate)"
+MIG_CFG="$TMP/migrate-cfg"
+mkdir -p "$MIG_CFG/omarchy"
+cat >"$MIG_CFG/omarchy/workspace-launcher.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    { "name": "Migrate App", "command": ["/bin/true"], "class": "migrate.App", "workspace": 1 }
+  ]
+}
+EOF
+cp "$MIG_CFG/omarchy/workspace-launcher.json" "$TMP/migrate-before.json"
+XDG_CONFIG_HOME="$MIG_CFG" "$GEN" --migrate >/dev/null
+jq -e '.configVersion == 1 and .notify == false and (.apps | length) == 1 and .apps[0].class == "migrate.App"' "$MIG_CFG/omarchy/workspace-launcher.json" >/dev/null
+test "$(find "$MIG_CFG/omarchy" -maxdepth 1 -name 'workspace-launcher.json.bak.*' | wc -l)" -eq 1
+jq -e 'del(.configVersion)' "$MIG_CFG/omarchy/workspace-launcher.json" >"$TMP/migrate-after-minus.json"
+jq -S . "$TMP/migrate-before.json" >"$TMP/migrate-before-norm.json"
+jq -S . "$TMP/migrate-after-minus.json" >"$TMP/migrate-after-norm.json"
+cmp -s "$TMP/migrate-before-norm.json" "$TMP/migrate-after-norm.json"
+BAK_BEFORE="$(find "$MIG_CFG/omarchy" -maxdepth 1 -name 'workspace-launcher.json.bak.*' | wc -l)"
+XDG_CONFIG_HOME="$MIG_CFG" "$GEN" --migrate >/dev/null
+test "$(find "$MIG_CFG/omarchy" -maxdepth 1 -name 'workspace-launcher.json.bak.*' | wc -l)" -eq "$BAK_BEFORE"
+
+cat >"$TMP/migrate-newer.json" <<'EOF'
+{"notify": false, "configVersion": 2, "apps": [{"name":"A","command":["/bin/true"],"class":"a.Class","workspace":1}]}
+EOF
+cp "$TMP/migrate-newer.json" "$TMP/migrate-newer-before.json"
+if "$GEN" --config "$TMP/migrate-newer.json" --migrate >/dev/null 2>&1; then
+  echo "expected --migrate of newer configVersion to fail" >&2
+  exit 1
+fi
+cmp -s "$TMP/migrate-newer.json" "$TMP/migrate-newer-before.json"
+test "$(find "$TMP" -maxdepth 1 -name 'migrate-newer.json.bak.*' | wc -l)" -eq 0
+
+for BAD in '"abc"' '0' '-1' 'true' '1.5'; do
+  printf '{"notify": false, "configVersion": %s, "apps": [{"name":"A","command":["/bin/true"],"class":"a.Class","workspace":1}]}\n' "$BAD" >"$TMP/migrate-bad.json"
+  if "$GEN" --config "$TMP/migrate-bad.json" --migrate >/dev/null 2>&1; then
+    echo "expected --migrate of invalid configVersion $BAD to fail" >&2
+    exit 1
+  fi
+done
+
+cat >"$TMP/migrate-doc-warn.json" <<'EOF'
+{"notify": false, "apps": [{"name":"A","command":["/bin/true"],"class":"a.Class","workspace":1}]}
+EOF
+MIG_DOC_WARN="$(XDG_CONFIG_HOME="$MIG_CFG" "$GEN" --config "$TMP/migrate-doc-warn.json" --doctor --json)"
+jq -e '.ok == true and (.checks[] | select(.name == "schema:configVersion" and .status == "warning"))' <<<"$MIG_DOC_WARN" >/dev/null
+if MIG_DOC_NEW="$(XDG_CONFIG_HOME="$MIG_CFG" "$GEN" --config "$TMP/migrate-newer.json" --doctor --json 2>/dev/null)"; then
+  echo "expected --doctor of newer configVersion to fail" >&2
+  exit 1
+fi
+jq -e '.ok == false and (.checks[] | select(.name == "schema:configVersion" and .status == "error"))' <<<"$MIG_DOC_NEW" >/dev/null
+
+if "$LAUNCH" --config "$TMP/migrate-newer.json" --dry-run --lang en >/dev/null 2>&1; then
+  echo "expected launch-setup to fail for newer configVersion" >&2
+  exit 1
+fi
+
+if "$GEN" --config "$TMP/migrate-import.json" --import "$TMP/migrate-newer.json" >/dev/null 2>&1; then
+  echo "expected --import of newer configVersion to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/migrate-import.json"
+
+if "$GEN" --config "$MIG_CFG/omarchy/workspace-launcher.json" --migrate --write "$TMP/migrate-never.lua" >/dev/null 2>&1; then
+  echo "expected --migrate with --write to fail" >&2
+  exit 1
+fi
+test ! -e "$TMP/migrate-never.lua"
+if "$GEN" --config "$MIG_CFG/omarchy/workspace-launcher.json" --migrate --doctor >/dev/null 2>&1; then
+  echo "expected --migrate with --doctor to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$MIG_CFG/omarchy/workspace-launcher.json" --migrate --update-app 1 >/dev/null 2>&1; then
+  echo "expected --migrate with --update-app to fail" >&2
+  exit 1
+fi
 
 echo "All tests passed."

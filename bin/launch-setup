@@ -45,6 +45,9 @@ MAX_ENFORCE_TIMEOUT_SECONDS = 30.0
 ENFORCE_POLL_INTERVAL = 0.4
 ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]+$")
 
+# Version of the workspace-launcher.json schema (mirrors generate-hypr-rules).
+CURRENT_CONFIG_VERSION = 1
+
 
 def config_home() -> Path:
     raw = os.environ.get("XDG_CONFIG_HOME", "")
@@ -340,6 +343,15 @@ def load_config(path: Path) -> tuple[bool, float, list[dict], list[dict], str]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("top-level JSON value must be an object")
+
+    raw_version = raw.get("configVersion")
+    if raw_version is not None:
+        if isinstance(raw_version, bool) or not isinstance(raw_version, int) or raw_version < 1:
+            raise ValueError("'configVersion' must be a positive integer")
+        if raw_version > CURRENT_CONFIG_VERSION:
+            raise ValueError(
+                f"configVersion {raw_version} is newer than this plugin supports (max {CURRENT_CONFIG_VERSION})"
+            )
 
     notify_enabled = bool(raw.get("notify", True))
     launch_grace = parse_launch_grace(raw.get("launchGraceSeconds", DEFAULT_LAUNCH_GRACE_SECONDS))
