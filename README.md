@@ -10,8 +10,12 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Idempotent & detached:** skips apps whose window is already open, skips apps launched by the plugin during a short startup grace period, and starts missing ones via `uwsm-app --` with a detached session so they survive shell exit.
 - **Tray-aware:** when an app has a `class`, that window class is authoritative; a running process without a visible window (e.g. Steam minimized to tray) is asked to reopen its window instead of being skipped.
 - **No shell injection:** `command` entries are argv arrays executed directly without a shell; tooltip markup is neutralized and all popup text uses `Text.PlainText`.
-- **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config.
-- **Bar-native UX:** left-click launches missing apps; right-click opens a `PopupCard` overview with workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
+- **Multiple setup profiles:** configure optional `profiles` in the same JSON and switch the active profile from the popup, with middle-click or scroll on the bar icon. The chosen profile is persisted and the generated Lua rules cover every profile at once.
+- **Delayed window matching:** per-app `matchTitle` (exact Hyprland window title) and optional post-launch `enforceWorkspace` fallback move windows that appear late or change class/title after mapping.
+- **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config, deduplicating rules shared by profiles.
+- **App autodiscovery (`.desktop`):** `bin/generate-hypr-rules --discover [QUERY]` scans XDG/Flatpak `.desktop` entries and prints their `name`, `command`, `class`, `classSource` and `desktopId` as JSON; `--init [PATH]` writes a ready-to-use config from installed apps.
+- **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
+- **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
 - **Localized (`i18n/`):** ships with English (`en`) and Brazilian Portuguese (`pt-BR`), following Omarchy's language live.
 
 ## Install
@@ -29,13 +33,32 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
       ~/.config/omarchy/workspace-launcher.json
    ```
 
-2. Edit `~/.config/omarchy/workspace-launcher.json`:
+   Or generate a config from the apps installed on this machine:
+
+   ```bash
+   GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
+
+   # List installed apps (all fields as JSON), optionally filtered:
+   "$GEN" --discover
+   "$GEN" --discover "chrome,steam,boosteroid,qbittorrent"
+
+   # Create ~/.config/omarchy/workspace-launcher.json from selected apps:
+   "$GEN" --init --apps "steam,google chrome,qbittorrent"
+
+   # Or let --init pick common installed apps (Chrome, Steam, Discord, ...):
+   "$GEN" --init
+   ```
+
+   `--discover` ignores `Hidden=true`/`NoDisplay=true` entries and non-`Application` types, strips XDG field codes (`%u`, `%f`, `%U`, ...) from `Exec`, and uses `StartupWMClass` (or the `.desktop` file ID when absent) as `class`; user entries override system/Flatpak entries with the same desktop ID. `--init [PATH]` refuses to overwrite an existing file unless `--force` is passed (which first creates `<PATH>.bak.<timestamp_ns>` and writes atomically). Without `--apps`, it prioritizes common apps or the first entries with `StartupWMClass`, assigning sequential workspaces `1, 2, 3...`. Inside the empty bar popup, the **Detect installed apps (`--init`)** button also runs this scan.
+
+2. Edit `~/.config/omarchy/workspace-launcher.json` (all fields below are optional except `apps` entries):
 
    ```json
    {
      "icon": "󰊗",
      "notify": true,
      "launchGraceSeconds": 20,
+     "keybind": "SUPER + SHIFT + W",
      "apps": [
        {
          "name": "Google Chrome",
@@ -63,11 +86,66 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    - `class`: exact Hyprland window class (check with `hyprctl clients -j`). When set, it is the authoritative "is it open?" check.
    - `process` *(optional)*: exact process name (matches the kernel `comm` name or `/proc/<pid>/cmdline` argv[0] basename, restricted to your UID; works even for names longer than 15 characters). Used as the detection check when `class` is empty; an app with a class but only a background process (no window) is treated as closed so relaunching can bring its window back.
    - `workspace`: positive workspace number (`>= 1`) or string (`silent` is appended automatically in generated rules). Non-positive numbers and empty values are ignored.
+   - `matchTitle` *(optional, up to 120 chars)*: exact Hyprland window title to match. When combined with `class`, both must match; when used without `class`, the title alone identifies the app window. The generated Lua rule uses both `class` and `title` patterns.
+   - `enforceWorkspace` *(optional, default `false`)*: after launching this app, start a detached background watcher for up to `enforceTimeoutSeconds` (default `12`, clamped to `1`–`30`) and move any newly appearing matching window that opens on another workspace to the configured workspace with `hyprctl dispatch movetoworkspacesilent`.
    - `launchGraceSeconds` *(optional, default `20`)*: after the plugin launches an app, repeated clicks within this many seconds skip it (`already_launching`) so slow-starting apps are not launched twice. Set `0` to disable.
+   - `keybind` *(optional, root-level, up to 64 chars)*: Hyprland key combination such as `"SUPER + SHIFT + W"` (no quotes, newlines or control characters inside the value). When set, generated `workspace-launcher.lua` includes `o.bind(...)` running this plugin's `bin/launch-setup` at its absolute path, with `--config <path>` appended when a custom config path is used. Override the JSON value for one generation with `--bind "SUPER + SHIFT + ALT + W"`.
    - `notify`: set to `false` to silence launch/error notifications. If the config file is missing or unparseable, error notifications still fall back to enabled.
    - Config paths follow `XDG_CONFIG_HOME` when set, otherwise `~/.config`.
 
-   > **Note:** Hyprland evaluates `initialClass` when a window is first created. If an app (Electron, Steam, some Wine/Proton titles) changes its window class after mapping, the generated rule may not match; verify with `hyprctl clients -j`.
+   > **Note:** Hyprland evaluates `initialClass` when a window is first created. If an app (Electron, Steam, some Wine/Proton titles) changes its window class or title after mapping, use `matchTitle` and/or `enforceWorkspace: true`; verify the actual values with `hyprctl clients -j`.
+
+### Multiple profiles (`profiles`)
+
+When `profiles` is absent or empty, the root `apps` and `icon` are used exactly as before. Add two or more profiles to share one bar icon between different setups:
+
+```json
+{
+  "notify": true,
+  "launchGraceSeconds": 20,
+  "defaultProfile": "Work",
+  "profiles": [
+    {
+      "name": "Work",
+      "icon": "󰈙",
+      "apps": [
+        {
+          "name": "Google Chrome",
+          "command": ["/usr/bin/google-chrome-stable"],
+          "class": "google-chrome",
+          "workspace": 1
+        },
+        {
+          "name": "Slack",
+          "command": ["/usr/bin/slack"],
+          "class": "Slack",
+          "workspace": 2,
+          "matchTitle": "Slack"
+        }
+      ]
+    },
+    {
+      "name": "Personal",
+      "apps": [
+        {
+          "name": "Steam",
+          "command": ["/usr/bin/steam"],
+          "class": "steam",
+          "workspace": 3,
+          "enforceWorkspace": true,
+          "enforceTimeoutSeconds": 15
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Each profile `name` is a non-empty string up to 40 characters; `icon` is optional and `apps` uses the same format/validation as the root list.
+- `defaultProfile` picks the initial profile when no persisted active profile exists; otherwise the first valid profile is used.
+- The bar popup shows compact profile chips at the top when there are 2+ profiles. Clicking a chip, middle-clicking the bar icon, or scrolling over it switches profiles, updates the icon/tooltip/apps/status immediately, and persists the choice to `$XDG_STATE_HOME/omarchy-workspace-launcher/active-profile` (fallback `~/.local/state/omarchy-workspace-launcher/active-profile`).
+- CLI: `bin/launch-setup --profile Work`, `bin/launch-setup --profile Work --status`, and `bin/launch-setup --profile Work --dry-run` select a profile explicitly; an unknown name exits with code `1`.
+- `bin/generate-hypr-rules` generates rules for all profiles and deduplicates identical rules so switching profiles in the bar never requires regenerating Hyprland rules. Use `--profile Work` to generate only one profile's rules.
 
 3. Generate matching Hyprland silent workspace rules:
 
@@ -75,7 +153,14 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    ~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules --write
    ```
 
-   This writes `~/.config/hypr/workspace-launcher.lua` (backing up an existing file). Then add this line to the end of `~/.config/hypr/hyprland.lua`:
+   This writes `~/.config/hypr/workspace-launcher.lua` (backing up an existing file). With `"keybind": "SUPER + SHIFT + W"` in the JSON (or `--bind` on the command line), the same file also contains the integrated shortcut, regenerated automatically whenever `launch-setup` syncs the rules:
+
+   ```lua
+   -- Keybind: SUPER + SHIFT + W
+   o.bind("SUPER + SHIFT + W", "Workspace Launcher", "'/abs/path/to/bin/launch-setup'")
+   ```
+
+   Then add this line to the end of `~/.config/hypr/hyprland.lua`:
 
    ```lua
    require("hypr.workspace-launcher")

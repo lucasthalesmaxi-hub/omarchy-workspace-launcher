@@ -482,4 +482,397 @@ grep -Fxq -- "reload" "$MOCK_HYPRCTL_LOG"
 ! grep -Fxq -- "reload" "$MOCK_HYPRCTL_LOG"
 test "$(find "$XDG_CONFIG_HOME/hypr" -maxdepth 1 -name 'workspace-launcher.lua.bak.*' | wc -l)" -eq 3
 
+echo "16) Test multiple setup profiles (CLI, state and Lua rules)"
+cat >"$TMP/profiles.json" <<'EOF'
+{
+  "notify": false,
+  "icon": "root-icon",
+  "defaultProfile": "Work",
+  "apps": [
+    { "name": "Root App", "command": ["/bin/true"], "class": "root.App", "workspace": 1 }
+  ],
+  "profiles": [
+    {
+      "name": "Work",
+      "icon": "work-icon",
+      "apps": [
+        { "name": "Work App", "command": ["/bin/true"], "class": "work.App", "workspace": 2 },
+        { "name": "Shared App", "command": ["/bin/true"], "class": "shared.App", "workspace": 5 }
+      ]
+    },
+    {
+      "name": "Personal",
+      "apps": [
+        { "name": "Personal App", "command": ["/bin/true"], "class": "personal.App", "workspace": 3 },
+        { "name": "Shared App", "command": ["/bin/true"], "class": "shared.App", "workspace": 5 }
+      ]
+    }
+  ]
+}
+EOF
+ALL_RULES="$("$GEN" --config "$TMP/profiles.json")"
+grep -Fq 'o.window({ class = "^work\\.App$" }, { workspace = "2 silent" })' <<<"$ALL_RULES"
+grep -Fq 'o.window({ class = "^personal\\.App$" }, { workspace = "3 silent" })' <<<"$ALL_RULES"
+grep -Fq 'o.window({ class = "^shared\\.App$" }, { workspace = "5 silent" })' <<<"$ALL_RULES"
+! grep -Fq 'root\\.App' <<<"$ALL_RULES"
+test "$(grep -Fc 'o.window({ class = "^shared\\.App$" }, { workspace = "5 silent" })' <<<"$ALL_RULES")" -eq 1
+WORK_RULES="$("$GEN" --config "$TMP/profiles.json" --profile Work)"
+grep -Fq 'class = "^work\\.App$"' <<<"$WORK_RULES"
+grep -Fq 'class = "^shared\\.App$"' <<<"$WORK_RULES"
+! grep -Fq 'personal\\.App' <<<"$WORK_RULES"
+if "$GEN" --config "$TMP/profiles.json" --profile "No Such" >/dev/null 2>&1; then
+  echo "expected non-zero exit for unknown --profile in generate-hypr-rules" >&2
+  exit 1
+fi
+
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+P_DEFAULT="$("$LAUNCH" --config "$TMP/profiles.json" --dry-run --lang en)"
+jq -e '.launched == ["Work App", "Shared App"]' <<<"$P_DEFAULT" >/dev/null
+! grep -Fq 'Root App' <<<"$P_DEFAULT"
+! grep -Fq 'Personal App' <<<"$P_DEFAULT"
+
+mkdir -p "$XDG_STATE_HOME/omarchy-workspace-launcher"
+printf 'Personal\n' >"$XDG_STATE_HOME/omarchy-workspace-launcher/active-profile"
+P_ACTIVE="$("$LAUNCH" --config "$TMP/profiles.json" --dry-run --lang en)"
+jq -e '.launched == ["Personal App", "Shared App"]' <<<"$P_ACTIVE" >/dev/null
+
+printf 'Missing Profile\n' >"$XDG_STATE_HOME/omarchy-workspace-launcher/active-profile"
+P_FALLBACK="$("$LAUNCH" --config "$TMP/profiles.json" --dry-run --lang en)"
+jq -e '.launched == ["Work App", "Shared App"]' <<<"$P_FALLBACK" >/dev/null
+
+P_WORK="$("$LAUNCH" --config "$TMP/profiles.json" --profile Work --dry-run --lang en)"
+jq -e '.launched == ["Work App", "Shared App"]' <<<"$P_WORK" >/dev/null
+P_PROFILE_APP="$("$LAUNCH" --config "$TMP/profiles.json" --profile Personal --app "Shared App" --dry-run --lang en)"
+jq -e '(.plan | length) == 1 and .launched == ["Shared App"]' <<<"$P_PROFILE_APP" >/dev/null
+P_STATUS="$("$LAUNCH" --config "$TMP/profiles.json" --profile Work --status --lang en)"
+jq -e 'map(.name) == ["Work App", "Shared App"]' <<<"$P_STATUS" >/dev/null
+if BAD_PROFILE_OUT="$("$LAUNCH" --config "$TMP/profiles.json" --profile "No Such" --dry-run --lang en 2>/dev/null)"; then
+  echo "expected non-zero exit for unknown --profile in launch-setup" >&2
+  exit 1
+fi
+jq -e '.error == "profile_not_found"' <<<"$BAD_PROFILE_OUT" >/dev/null
+if "$LAUNCH" --config "$TMP/profiles.json" --profile "No Such" --lang en >/dev/null 2>&1; then
+  echo "expected non-zero exit for unknown --profile without dry-run" >&2
+  exit 1
+fi
+rm -f "$XDG_STATE_HOME/omarchy-workspace-launcher/active-profile"
+jq 'del(.defaultProfile)' "$TMP/profiles.json" >"$TMP/profiles-first.json"
+P_FIRST="$("$LAUNCH" --config "$TMP/profiles-first.json" --dry-run --lang en)"
+jq -e '.launched == ["Work App", "Shared App"]' <<<"$P_FIRST" >/dev/null
+
+grep -Fq 'active-profile' "$ROOT/BarWidget.qml"
+grep -Fq '"--profile"' "$ROOT/BarWidget.qml"
+grep -Fq 'Qt.MiddleButton' "$ROOT/BarWidget.qml"
+grep -Fq 'onWheelMoved' "$ROOT/BarWidget.qml"
+grep -Fq 'tooltip.profileWithApps' "$ROOT/BarWidget.qml"
+grep -Fq 'function cycleProfile(step)' "$ROOT/BarWidget.qml"
+
+echo "17) Test matchTitle rules and window detection"
+cat >"$TMP/matchtitle.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    {
+      "name": "Editor",
+      "command": ["/bin/true"],
+      "class": "Code",
+      "matchTitle": "Project — Editor",
+      "workspace": 2
+    },
+    {
+      "name": "Title Only",
+      "command": ["/bin/true"],
+      "matchTitle": "File (1) [x].txt",
+      "workspace": 3
+    },
+    {
+      "name": "Class Only",
+      "command": ["/bin/true"],
+      "class": "plain.Class",
+      "workspace": 4
+    },
+    {
+      "name": "Bad Title",
+      "command": ["/bin/true"],
+      "class": "bad.Title",
+      "matchTitle": "bad\n-- injected",
+      "workspace": 5
+    }
+  ]
+}
+EOF
+MT_RULES="$("$GEN" --config "$TMP/matchtitle.json")"
+grep -Fq 'o.window({ class = "^Code$", title = "^Project — Editor$" }, { workspace = "2 silent" })' <<<"$MT_RULES"
+grep -Fq 'o.window({ title = "^File \\(1\\) \\[x\\]\\.txt$" }, { workspace = "3 silent" })' <<<"$MT_RULES"
+grep -Fq 'o.window({ class = "^plain\\.Class$" }, { workspace = "4 silent" })' <<<"$MT_RULES"
+grep -Fq 'o.window({ class = "^bad\\.Title$" }, { workspace = "5 silent" })' <<<"$MT_RULES"
+! grep -Fq 'injected' <<<"$MT_RULES"
+MT_LUA="$TMP/matchtitle.lua"
+printf '%s\n' "$MT_RULES" >"$MT_LUA"
+luac -p "$MT_LUA"
+
+MT_WRONG_TITLE="$(MOCK_CLIENTS='[{"class":"Code","title":"Wrong Title","workspace":{"id":2,"name":"2"}}]' "$LAUNCH" --config "$TMP/matchtitle.json" --dry-run --lang en)"
+jq -e '.launched | index("Editor") != null' <<<"$MT_WRONG_TITLE" >/dev/null
+MT_RIGHT_TITLE="$(MOCK_CLIENTS='[{"class":"Code","title":"Project — Editor","workspace":{"id":2,"name":"2"}},{"class":"Code","title":"Other","workspace":{"id":2,"name":"2"}}]' "$LAUNCH" --config "$TMP/matchtitle.json" --dry-run --lang en)"
+jq -e '.launched | index("Editor") == null' <<<"$MT_RIGHT_TITLE" >/dev/null
+jq -e '.already | index("Editor") != null' <<<"$MT_RIGHT_TITLE" >/dev/null
+MT_TITLE_ONLY="$(MOCK_CLIENTS='[{"class":"anything","title":"File (1) [x].txt","workspace":{"id":3,"name":"3"}}]' "$LAUNCH" --config "$TMP/matchtitle.json" --dry-run --lang en)"
+jq -e '.already | index("Title Only") != null' <<<"$MT_TITLE_ONLY" >/dev/null
+MT_STATUS="$(MOCK_CLIENTS='[{"class":"Code","title":"Project — Editor"},{"class":"plain.Class","title":"Any"}]' "$LAUNCH" --config "$TMP/matchtitle.json" --status --lang en)"
+jq -e '.[] | select(.name == "Editor") | .status == "open"' <<<"$MT_STATUS" >/dev/null
+jq -e '.[] | select(.name == "Title Only") | .status == "closed"' <<<"$MT_STATUS" >/dev/null
+jq -e '.[] | select(.name == "Class Only") | .status == "open"' <<<"$MT_STATUS" >/dev/null
+
+echo "18) Test enforceWorkspace delayed-window fallback and dry-run isolation"
+mkdir -p "$TMP/enforcebin"
+cat >"$TMP/enforcebin/hyprctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$MOCK_ENFORCE_LOG"
+if [ "${1:-}" = "clients" ]; then
+  n=0
+  if [ -f "$MOCK_ENFORCE_COUNT" ]; then
+    n="$(cat "$MOCK_ENFORCE_COUNT")"
+  fi
+  echo $((n + 1)) >"$MOCK_ENFORCE_COUNT"
+  if [ "$n" -eq 0 ]; then
+    printf '%s\n' '[{"address":"0x100","class":"Other","title":"Other","workspace":{"id":1,"name":"1"}}]'
+  else
+    printf '%s\n' '[{"address":"0x100","class":"Other","title":"Other","workspace":{"id":1,"name":"1"}},{"address":"0xNOTHEX","class":"Delayed.App","title":"Delayed","workspace":{"id":1,"name":"1"}},{"address":"0xAbC","class":"Delayed.App","title":"Delayed","workspace":{"id":1,"name":"1"}}]'
+  fi
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$TMP/enforcebin/hyprctl"
+export MOCK_ENFORCE_LOG="$TMP/enforce.log"
+export MOCK_ENFORCE_COUNT="$TMP/enforce.count"
+: >"$MOCK_ENFORCE_LOG"
+rm -f "$MOCK_ENFORCE_COUNT"
+cat >"$TMP/enforce.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    {
+      "name": "Delayed App",
+      "command": ["/bin/true"],
+      "class": "Delayed.App",
+      "matchTitle": "Delayed",
+      "workspace": 5,
+      "enforceWorkspace": true,
+      "enforceTimeoutSeconds": 5
+    }
+  ]
+}
+EOF
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+OLD_PATH="$PATH"
+export PATH="$TMP/enforcebin:$PATH"
+"$LAUNCH" --config "$TMP/enforce.json" --dry-run --lang en >/dev/null
+sleep 0.8
+! grep -Fq 'dispatch' "$MOCK_ENFORCE_LOG"
+test "$(cat "$MOCK_ENFORCE_COUNT")" -eq 1
+
+rm -f "$MOCK_ENFORCE_COUNT"
+: >"$MOCK_ENFORCE_LOG"
+"$LAUNCH" --config "$TMP/enforce.json" --lang en >/dev/null
+ENFORCE_FOUND=0
+for _ in $(seq 1 40); do
+  if grep -Fq -- 'dispatch movetoworkspacesilent 5,address:0xAbC' "$MOCK_ENFORCE_LOG"; then
+    ENFORCE_FOUND=1
+    break
+  fi
+  sleep 0.1
+done
+PATH="$OLD_PATH"
+test "$ENFORCE_FOUND" -eq 1
+! grep -Fq '0xNOTHEX' "$MOCK_ENFORCE_LOG"
+grep -Fq -- 'clients -j' "$MOCK_ENFORCE_LOG"
+
+echo "19) Test desktop discovery (--discover), --init and integrated keybind (o.bind)"
+DESK_HOME="$TMP/deskhome"
+DESK_DATA_HOME="$TMP/desk-data-home"
+DESK_DATA_DIR="$TMP/desk-data-dir"
+mkdir -p "$DESK_HOME" "$DESK_DATA_HOME/applications" "$DESK_DATA_DIR/applications"
+
+cat >"$DESK_DATA_HOME/applications/ztestchrome.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ZTest Chrome
+Exec=/bin/true --flag %U %f
+StartupWMClass=ZTestChromeWM
+EOF
+cat >"$DESK_DATA_HOME/applications/zteststeam.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ZTest Steam
+Exec=/bin/true %f
+StartupWMClass=ZTestSteamWM
+EOF
+cat >"$DESK_DATA_HOME/applications/ztesthidden.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ZTest Hidden
+Exec=/bin/true
+NoDisplay=true
+StartupWMClass=ZTestHiddenWM
+EOF
+cat >"$DESK_DATA_HOME/applications/ztesthiddentwo.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ZTest Hidden Two
+Exec=/bin/true
+Hidden=true
+StartupWMClass=ZTestHiddenTwoWM
+EOF
+cat >"$DESK_DATA_HOME/applications/ztestmissing.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ZTest Missing
+Exec=/nonexistent/ztest-missing %U
+StartupWMClass=ZTestMissingWM
+EOF
+cat >"$DESK_DATA_HOME/applications/ztestlink.desktop" <<'EOF'
+[Desktop Entry]
+Type=Link
+Name=ZTest Link
+Exec=/bin/true
+URL=https://example.invalid/
+EOF
+cat >"$DESK_DATA_HOME/applications/ztestpercent.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ZTest 100% Tool
+Comment=First duplicate value
+Comment=Second duplicate value
+Exec=/bin/true --tag=100%%
+StartupWMClass=ZTestPercentWM
+EOF
+cat >"$DESK_DATA_HOME/applications/ztestoverride.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ZTest Override
+Exec=/bin/true
+StartupWMClass=ZTestUserOverrideWM
+EOF
+cat >"$DESK_DATA_DIR/applications/ztestoverride.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ZTest Override System
+Exec=/bin/true
+StartupWMClass=ZTestSystemOverrideWM
+EOF
+cat >"$DESK_DATA_DIR/applications/ztestfaketool.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=ZTest Fake Tool
+Exec=/bin/true %u
+EOF
+
+disc_run() {
+  HOME="$DESK_HOME" XDG_DATA_HOME="$DESK_DATA_HOME" XDG_DATA_DIRS="$DESK_DATA_DIR" "$GEN" "$@"
+}
+
+DISC_FILTERED="$(disc_run --discover "ztestchrome,zteststeam")"
+jq -e 'length == 2' <<<"$DISC_FILTERED" >/dev/null
+jq -e '.[] | select(.desktopId == "ztestchrome.desktop") | .name == "ZTest Chrome" and .class == "ZTestChromeWM" and .classSource == "StartupWMClass" and .command == ["/bin/true", "--flag"]' <<<"$DISC_FILTERED" >/dev/null
+jq -e '.[] | select(.desktopId == "zteststeam.desktop") | .name == "ZTest Steam" and .class == "ZTestSteamWM" and .classSource == "StartupWMClass" and .command == ["/bin/true"]' <<<"$DISC_FILTERED" >/dev/null
+! grep -Fq 'ztesthidden' <<<"$DISC_FILTERED"
+
+DISC_HIDDEN="$(disc_run --discover "ztesthidden,ztesthiddentwo,ztestmissing,ztestlink")"
+jq -e 'length == 0' <<<"$DISC_HIDDEN" >/dev/null
+
+DISC_FAKE="$(disc_run --discover "ztestfaketool")"
+jq -e 'length == 1 and .[0].desktopId == "ztestfaketool.desktop" and .[0].class == "ztestfaketool" and .[0].classSource == "desktopId" and .[0].command == ["/bin/true"]' <<<"$DISC_FAKE" >/dev/null
+
+DISC_OVERRIDE="$(disc_run --discover "ztestoverride")"
+jq -e 'length == 1 and .[0].name == "ZTest Override" and .[0].class == "ZTestUserOverrideWM"' <<<"$DISC_OVERRIDE" >/dev/null
+
+DISC_PERCENT="$(disc_run --discover "ztestpercent")"
+jq -e 'length == 1 and .[0].name == "ZTest 100% Tool" and .[0].command == ["/bin/true", "--tag=100"]' <<<"$DISC_PERCENT" >/dev/null
+
+INIT_PATH="$TMP/init-config.json"
+disc_run --init "$INIT_PATH" --apps "zteststeam,ztestchrome" >/dev/null
+jq -e . "$INIT_PATH" >/dev/null
+jq -e '.apps | length == 2' "$INIT_PATH" >/dev/null
+jq -e '.apps[0].name == "ZTest Steam" and .apps[0].workspace == 1 and .apps[0].class == "ZTestSteamWM" and .apps[0].command == ["/bin/true"]' "$INIT_PATH" >/dev/null
+jq -e '.apps[1].name == "ZTest Chrome" and .apps[1].workspace == 2 and .apps[1].class == "ZTestChromeWM" and .apps[1].command == ["/bin/true", "--flag"]' "$INIT_PATH" >/dev/null
+"$GEN" --config "$INIT_PATH" | grep -Fq 'o.window({ class = "^ZTestChromeWM$" }, { workspace = "2 silent" })'
+
+cp "$INIT_PATH" "$TMP/init-original.json"
+if disc_run --init "$INIT_PATH" --apps "ztestfaketool" >/dev/null 2>&1; then
+  echo "expected --init to refuse overwriting an existing config without --force" >&2
+  exit 1
+fi
+cmp -s "$INIT_PATH" "$TMP/init-original.json"
+
+disc_run --init "$INIT_PATH" --apps "ztestfaketool" --force >/dev/null
+jq -e '.apps | length == 1 and .[0].name == "ZTest Fake Tool" and .[0].workspace == 1 and .[0].class == "ztestfaketool"' "$INIT_PATH" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'init-config.json.bak.*' | wc -l)" -eq 1
+INIT_BACKUP="$(find "$TMP" -maxdepth 1 -name 'init-config.json.bak.*' | head -n 1)"
+cmp -s "$INIT_BACKUP" "$TMP/init-original.json"
+
+HOME="$DESK_HOME" XDG_DATA_HOME="$DESK_DATA_HOME" XDG_DATA_DIRS="$DESK_DATA_DIR" XDG_CONFIG_HOME="$TMP/init-default-cfg" "$GEN" --init --apps "ztestchrome" >/dev/null
+test -f "$TMP/init-default-cfg/omarchy/workspace-launcher.json"
+jq -e '.apps | length == 1 and .[0].name == "ZTest Chrome"' "$TMP/init-default-cfg/omarchy/workspace-launcher.json" >/dev/null
+
+BIND_JSON="$TMP/keybind.json"
+cat >"$BIND_JSON" <<'EOF'
+{
+  "notify": false,
+  "keybind": "SUPER + SHIFT + W",
+  "apps": [
+    { "name": "Bind App", "command": ["/bin/true"], "class": "bind.App", "workspace": 2 }
+  ]
+}
+EOF
+LAUNCH_ABS="$(realpath "$ROOT/bin/launch-setup")"
+BIND_JSON_ABS="$(realpath "$BIND_JSON")"
+BIND_LUA="$("$GEN" --config "$BIND_JSON")"
+grep -Fq 'o.bind("SUPER + SHIFT + W", "Workspace Launcher", "' <<<"$BIND_LUA"
+grep -Fq "'$LAUNCH_ABS' --config '$BIND_JSON_ABS'" <<<"$BIND_LUA"
+printf '%s\n' "$BIND_LUA" >"$TMP/keybind.lua"
+luac -p "$TMP/keybind.lua"
+
+CLI_BIND_LUA="$("$GEN" --config "$BIND_JSON" --bind "SUPER + SHIFT + ALT + L")"
+grep -Fq 'o.bind("SUPER + SHIFT + ALT + L", "Workspace Launcher"' <<<"$CLI_BIND_LUA"
+! grep -Fq 'SUPER + SHIFT + W' <<<"$CLI_BIND_LUA"
+printf '%s\n' "$CLI_BIND_LUA" >"$TMP/keybind-cli.lua"
+luac -p "$TMP/keybind-cli.lua"
+
+if "$GEN" --config "$BIND_JSON" --bind 'SUPER + "W"' >/dev/null 2>&1; then
+  echo "expected invalid --bind to be rejected" >&2
+  exit 1
+fi
+
+mkdir -p "$TMP/bind-default-cfg/omarchy"
+cp "$BIND_JSON" "$TMP/bind-default-cfg/omarchy/workspace-launcher.json"
+DEFAULT_BIND_LUA="$(XDG_CONFIG_HOME="$TMP/bind-default-cfg" "$GEN")"
+grep -Fq "o.bind(\"SUPER + SHIFT + W\", \"Workspace Launcher\", \"'$LAUNCH_ABS'\")" <<<"$DEFAULT_BIND_LUA"
+! grep -Fq -- "--config" <<<"$DEFAULT_BIND_LUA"
+printf '%s\n' "$DEFAULT_BIND_LUA" >"$TMP/keybind-default.lua"
+luac -p "$TMP/keybind-default.lua"
+
+SYNC_JSON="$XDG_CONFIG_HOME/omarchy/workspace-launcher.json"
+cat >"$SYNC_JSON" <<'EOF'
+{
+  "notify": false,
+  "keybind": "SUPER + SHIFT + W",
+  "apps": [
+    { "name": "Bind Sync App", "command": ["/bin/true"], "class": "bindsync.App", "workspace": 7 }
+  ]
+}
+EOF
+rm -f "$RULES_LUA" "$RULES_LUA".bak.*
+: >"$MOCK_HYPRCTL_LOG"
+"$LAUNCH" --lang en >/dev/null
+grep -Fq 'o.bind("SUPER + SHIFT + W", "Workspace Launcher"' "$RULES_LUA"
+grep -Fq 'o.window({ class = "^bindsync\\.App$" }, { workspace = "7 silent" })' "$RULES_LUA"
+! grep -Fq -- "--config" "$RULES_LUA"
+luac -p "$RULES_LUA"
+touch -d '2000-01-01 00:00:00' "$RULES_LUA"
+: >"$MOCK_HYPRCTL_LOG"
+"$LAUNCH" --lang en >/dev/null
+grep -Fq 'o.bind("SUPER + SHIFT + W", "Workspace Launcher"' "$RULES_LUA"
+luac -p "$RULES_LUA"
+
 echo "All tests passed."

@@ -1,10 +1,11 @@
 {
   "tooltip.withApps": "Launch setup: %1",
+  "tooltip.profileWithApps": "Launch setup (%1): %2",
   "tooltip.unconfigured": "Workspace Launcher — right-click to see setup instructions",
   "popup.title": "Workspace Launcher",
   "popup.subtitle": "Left-click bar icon to launch missing apps silently.",
   "popup.emptyTitle": "No apps configured yet",
-  "popup.emptyBody": "Copy examples/workspace-launcher.json to %1, then run bin/generate-hypr-rules --write to add silent workspace rules.",
+  "popup.emptyBody": "Run bin/generate-hypr-rules --init to detect installed apps, or copy examples/workspace-launcher.json to %1, then run bin/generate-hypr-rules --write to add silent workspace rules.",
   "popup.workspace": "WS %1",
   "popup.launch": "Launch setup",
   "popup.createConfig": "Create default config",
@@ -12,5 +13,6 @@
   "popup.status.launching": "Starting",
   "popup.status.closed": "Closed",
   "popup.status.missing": "Missing",
-  "popup.status.unknown": "Unknown"
+  "popup.status.unknown": "Unknown",
+  "popup.initConfig": "Detect installed apps (--init)"
 }

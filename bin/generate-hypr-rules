@@ -4,21 +4,32 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 import json
 import os
 import re
+import shlex
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 MAX_APPS = 32
+MAX_PROFILES = 16
 MAX_NAME_LEN = 80
+MAX_PROFILE_NAME_LEN = 40
+MAX_MATCH_TITLE_LEN = 120
 MAX_WORKSPACE_LEN = 64
 MAX_CONFIG_BYTES = 1_048_576
 MAX_ARG_LEN = 512
 MAX_ARGS = 32
+MAX_KEYBIND_LEN = 64
+MAX_DESKTOP_BYTES = 524_288
+MAX_DISCOVERY_APPS = 2048
 REGEX_META = set(r"\.^$*+?()[]{}|")
+XDG_FIELD_CODES = {"%u", "%U", "%f", "%F", "%i", "%c", "%k", "%%"}
+FIELD_CODE_RE = re.compile(r"%(?:[uUfFick%])")
 
 
 def config_home() -> Path:
@@ -51,10 +62,323 @@ def comment_text(value: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()[:MAX_NAME_LEN]
 
 
-def clean_string(value: object) -> str:
+def normalize_keybind(value: object) -> str:
     if not isinstance(value, str):
         return ""
-    return comment_text(value)
+    keybind = value.strip()
+    if not keybind or len(keybind) > MAX_KEYBIND_LEN:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in keybind):
+        return ""
+    if '"' in keybind or "'" in keybind:
+        return ""
+    return keybind
+
+
+def shell_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+def executable_exists(binary: str) -> bool:
+    if "/" in binary:
+        return os.path.isfile(binary) and os.access(binary, os.X_OK)
+    return shutil.which(binary) is not None
+
+
+def desktop_bool(value: object) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def clean_desktop_text(value: object) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or "")).strip()
+
+
+def clean_exec_argv(argv: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    for token in argv:
+        if token in XDG_FIELD_CODES:
+            continue
+        if "%" in token:
+            token = FIELD_CODE_RE.sub("", token)
+        if not token:
+            continue
+        cleaned.append(token)
+    return cleaned
+
+
+def desktop_directories() -> list[Path]:
+    dirs: list[Path] = []
+    seen: set[str] = set()
+
+    def add(path: Path) -> None:
+        key = os.path.normpath(str(path))
+        if key in seen:
+            return
+        seen.add(key)
+        dirs.append(path)
+
+    home = Path.home()
+    raw_data_home = os.environ.get("XDG_DATA_HOME", "").strip()
+    data_home = Path(raw_data_home).expanduser() if raw_data_home else home / ".local" / "share"
+    if not data_home.is_absolute():
+        data_home = home / ".local" / "share"
+    add(data_home / "applications")
+    add(data_home / "flatpak" / "exports" / "share" / "applications")
+    add(Path("/var/lib/flatpak/exports/share/applications"))
+
+    raw_data_dirs = os.environ.get("XDG_DATA_DIRS", "").strip() or "/usr/local/share:/usr/share"
+    for part in raw_data_dirs.split(":"):
+        part = part.strip()
+        if not part:
+            continue
+        candidate = Path(part).expanduser()
+        if candidate.is_absolute():
+            add(candidate / "applications")
+    return dirs
+
+
+def parse_desktop_file(path: Path, desktop_id: str) -> dict | None:
+    try:
+        if path.stat().st_size > MAX_DESKTOP_BYTES:
+            return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    parser = configparser.ConfigParser(
+        interpolation=None,
+        strict=False,
+        delimiters=("=",),
+        comment_prefixes=("#", ";"),
+        inline_comment_prefixes=None,
+        empty_lines_in_values=False,
+        allow_no_value=True,
+    )
+    parser.optionxform = str.lower
+    try:
+        parser.read_string(text, source=desktop_id)
+    except (configparser.Error, ValueError):
+        return None
+    if not parser.has_section("Desktop Entry"):
+        return None
+    section = parser["Desktop Entry"]
+    if desktop_bool(section.get("Hidden", "")) or desktop_bool(section.get("NoDisplay", "")):
+        return None
+    if clean_desktop_text(section.get("Type", "")) != "Application":
+        return None
+    name = clean_desktop_text(section.get("Name", ""))
+    exec_raw = str(section.get("Exec", "") or "").strip()
+    if not name or not exec_raw:
+        return None
+    try_exec = clean_desktop_text(section.get("TryExec", ""))
+    if try_exec and not executable_exists(try_exec):
+        return None
+    try:
+        argv = shlex.split(exec_raw, posix=True)
+    except ValueError:
+        return None
+    command = clean_exec_argv(argv)
+    if not (1 <= len(command) <= MAX_ARGS):
+        return None
+    if not all(arg and len(arg) <= MAX_ARG_LEN and "\x00" not in arg for arg in command):
+        return None
+    if not executable_exists(command[0]):
+        return None
+
+    wm_class = clean_desktop_text(section.get("StartupWMClass", ""))
+    if wm_class:
+        class_name = wm_class
+        class_source = "StartupWMClass"
+    else:
+        class_name = desktop_id[:-8] if desktop_id.endswith(".desktop") else desktop_id
+        class_source = "desktopId"
+    if not class_name:
+        return None
+    return {
+        "name": name,
+        "command": command,
+        "class": class_name,
+        "classSource": class_source,
+        "desktopId": desktop_id,
+    }
+
+
+def discover_apps() -> list[dict]:
+    found: list[dict] = []
+    seen_ids: set[str] = set()
+    for directory in desktop_directories():
+        try:
+            entries = sorted(directory.iterdir(), key=lambda item: item.name)
+        except OSError:
+            continue
+        for path in entries:
+            if len(found) >= MAX_DISCOVERY_APPS:
+                break
+            if not path.name.endswith(".desktop") or not path.is_file():
+                continue
+            desktop_id = path.name
+            if desktop_id in seen_ids:
+                continue
+            seen_ids.add(desktop_id)
+            parsed = parse_desktop_file(path, desktop_id)
+            if parsed is not None:
+                found.append(parsed)
+    found.sort(key=lambda item: (item["name"].lower(), item["desktopId"].lower()))
+    return found
+
+
+def filter_discovered(apps: list[dict], query: str | None) -> list[dict]:
+    if not query:
+        return apps
+    terms = [term.strip().lower() for term in query.split(",") if term.strip()]
+    if not terms:
+        return apps
+    matches: list[dict] = []
+    for app in apps:
+        haystack = [
+            app["name"].lower(),
+            app["desktopId"].lower(),
+            app["class"].lower(),
+            " ".join(app["command"]).lower(),
+        ]
+        if any(term in field for term in terms for field in haystack):
+            matches.append(app)
+    return matches
+
+
+def match_score(query: str, app: dict) -> int | None:
+    needle = query.strip().lower()
+    if not needle:
+        return None
+    desktop_base = app["desktopId"].lower()
+    if desktop_base.endswith(".desktop"):
+        desktop_base = desktop_base[:-8]
+    fields = (
+        (app["name"].lower(), 0),
+        (desktop_base, 4),
+        (app["class"].lower(), 7),
+    )
+    word_re = re.compile(r"(?<![a-z0-9])" + re.escape(needle))
+    best: int | None = None
+    for field, offset in fields:
+        if field == needle:
+            score = offset
+        elif field.startswith(needle):
+            score = offset + 1
+        elif word_re.search(field):
+            score = offset + 2
+        elif needle in field:
+            score = offset + 3
+        else:
+            continue
+        if best is None or score < best:
+            best = score
+    return best
+
+
+def find_app(apps: list[dict], query: str, used_ids: set[str]) -> dict | None:
+    best: tuple[tuple[int, str, str], dict] | None = None
+    for app in apps:
+        if app["desktopId"] in used_ids:
+            continue
+        score = match_score(query, app)
+        if score is None:
+            continue
+        key = (score, app["name"].lower(), app["desktopId"].lower())
+        if best is None or key < best[0]:
+            best = (key, app)
+    return best[1] if best else None
+
+
+COMMON_APP_PATTERNS: tuple[tuple[str, ...], ...] = (
+    ("boosteroid",),
+    ("google chrome", "google-chrome", "chrome"),
+    ("brave",),
+    ("firefox",),
+    ("qbittorrent",),
+    ("steam",),
+    ("discord",),
+    ("spotify",),
+    ("visual studio code", "vscode", "code"),
+)
+
+
+def default_init_selection(apps: list[dict]) -> list[dict]:
+    selected: list[dict] = []
+    used: set[str] = set()
+    for pattern_group in COMMON_APP_PATTERNS:
+        best: tuple[tuple[int, str, str], dict] | None = None
+        for pattern in pattern_group:
+            for app in apps:
+                if app["desktopId"] in used:
+                    continue
+                score = match_score(pattern, app)
+                if score is None:
+                    continue
+                key = (score, app["name"].lower(), app["desktopId"].lower())
+                if best is None or key < best[0]:
+                    best = (key, app)
+        if best is not None:
+            used.add(best[1]["desktopId"])
+            selected.append(best[1])
+    if selected:
+        return selected
+    wm_apps = [app for app in apps if app["classSource"] == "StartupWMClass"]
+    wm_apps.sort(key=lambda item: (item["name"].lower(), item["desktopId"].lower()))
+    candidates = wm_apps or sorted(apps, key=lambda item: (item["name"].lower(), item["desktopId"].lower()))
+    return candidates[:8]
+
+
+def build_init_config(selection: list[dict]) -> dict:
+    apps: list[dict] = []
+    for app in selection:
+        name = clean_string(app.get("name"))
+        command = app.get("command")
+        win_class = clean_string(app.get("class"))
+        if not name or not win_class or not valid_command(command):
+            continue
+        apps.append(
+            {
+                "name": name,
+                "command": list(command),
+                "class": win_class,
+                "workspace": len(apps) + 1,
+            }
+        )
+    if not apps:
+        raise ValueError("no installable applications found")
+    return {
+        "icon": "󰊗",
+        "notify": True,
+        "launchGraceSeconds": 20,
+        "apps": apps,
+    }
+
+
+def clean_string(value: object, limit: int = MAX_NAME_LEN) -> str:
+    if not isinstance(value, str):
+        return ""
+    return comment_text(value)[:limit]
+
+
+def strict_profile_name(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    name = value.strip()
+    if not name or len(name) > MAX_PROFILE_NAME_LEN:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+        return ""
+    return name
+
+
+def normalize_match_title(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        return ""
+    if not value.strip() or len(value) > MAX_MATCH_TITLE_LEN:
+        return ""
+    return value
 
 
 def workspace_target(value: object) -> str:
@@ -80,15 +404,131 @@ def valid_command(value: object) -> bool:
     )
 
 
-def generate_lua(config_path: Path) -> str:
+def parse_rule_app(entry: object) -> dict | None:
+    if not isinstance(entry, dict):
+        return None
+    name = clean_string(entry.get("name"))
+    raw_class = entry.get("class")
+    win_class = raw_class.strip() if isinstance(raw_class, str) else ""
+    if win_class and any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in win_class):
+        win_class = ""
+    match_title = normalize_match_title(entry.get("matchTitle"))
+    target = workspace_target(entry.get("workspace"))
+    if not name or not target or not valid_command(entry.get("command")):
+        return None
+    if not win_class and not match_title:
+        return None
+    return {
+        "name": name,
+        "class": win_class,
+        "matchTitle": match_title,
+        "workspace": target,
+    }
+
+
+def parse_app_entries(entries: list) -> list[dict]:
+    apps: list[dict] = []
+    for entry in entries:
+        if len(apps) >= MAX_APPS:
+            break
+        parsed = parse_rule_app(entry)
+        if parsed is not None:
+            apps.append(parsed)
+    return apps
+
+
+def parse_profiles(data: dict) -> list[dict]:
+    raw = data.get("profiles", None)
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("'profiles' must be a JSON array")
+    profiles: list[dict] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if len(profiles) >= MAX_PROFILES:
+            break
+        if not isinstance(entry, dict):
+            continue
+        name = strict_profile_name(entry.get("name"))
+        if not name or name in seen:
+            continue
+        apps_raw = entry.get("apps")
+        if not isinstance(apps_raw, list):
+            continue
+        apps = parse_app_entries(apps_raw)
+        icon_raw = entry.get("icon")
+        icon = comment_text(icon_raw)[:32] if isinstance(icon_raw, str) else ""
+        seen.add(name)
+        profiles.append({"name": name, "icon": icon, "apps": apps})
+    return profiles
+
+
+def rule_line(app: dict) -> tuple[tuple[str, str, str], str]:
+    target = app["workspace"]
+    ws_str = target if "silent" in target.split() else f"{target} silent"
+    win_class = app["class"]
+    match_title = app["matchTitle"]
+    if win_class and match_title:
+        class_pattern = lua_escape(regex_anchor(win_class))
+        title_pattern = lua_escape(regex_anchor(match_title))
+        line = (
+            f'o.window({{ class = "{class_pattern}", title = "{title_pattern}" }}, '
+            f'{{ workspace = "{lua_escape(ws_str)}" }})'
+        )
+    elif win_class:
+        pattern = lua_escape(regex_anchor(win_class))
+        line = f'o.window({{ class = "{pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})'
+    else:
+        pattern = lua_escape(regex_anchor(match_title))
+        line = f'o.window({{ title = "{pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})'
+    return (win_class, match_title, ws_str), line
+
+
+def keybind_line(keybind: str, config_path: Path) -> str:
+    launch_script = Path(__file__).resolve().with_name("launch-setup")
+    command = shell_quote(str(launch_script))
+    config_abs = os.path.realpath(os.path.abspath(os.path.expanduser(str(config_path))))
+    default_abs = os.path.realpath(os.path.abspath(os.path.expanduser(str(DEFAULT_CONFIG))))
+    if config_abs != default_abs:
+        command += " --config " + shell_quote(config_abs)
+    return (
+        f'o.bind("{lua_escape(keybind)}", "Workspace Launcher", '
+        f'"{lua_escape(command)}")'
+    )
+
+
+def generate_lua(
+    config_path: Path,
+    profile: str | None = None,
+    keybind_override: str | None = None,
+) -> str:
     if config_path.stat().st_size > MAX_CONFIG_BYTES:
         raise ValueError("config file is too large")
     data = json.loads(config_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("top-level JSON value must be an object")
-    apps = data.get("apps", [])
-    if not isinstance(apps, list):
-        raise ValueError("'apps' must be a JSON array")
+    keybind = normalize_keybind(keybind_override if keybind_override is not None else data.get("keybind"))
+    apps_raw = data.get("apps", [])
+    profiles = parse_profiles(data)
+    if not isinstance(apps_raw, list):
+        if profiles:
+            apps_raw = []
+        else:
+            raise ValueError("'apps' must be a JSON array")
+
+    if profiles:
+        if profile is not None:
+            selected = [p for p in profiles if p["name"] == profile]
+            if not selected:
+                raise ValueError(f"profile not found: {comment_text(profile)}")
+            entries = selected[0]["apps"]
+        else:
+            entries = [app for item in profiles for app in item["apps"]]
+    else:
+        if profile is not None:
+            raise ValueError(f"profile not found: {comment_text(profile)}")
+        entries = parse_app_entries(apps_raw)
 
     lines = [
         "-- Generated by omarchy-workspace-launcher (bin/generate-hypr-rules).",
@@ -96,31 +536,27 @@ def generate_lua(config_path: Path) -> str:
         "-- Load with: require(\"hypr.workspace-launcher\")",
         "",
     ]
+    if keybind:
+        lines.append(f"-- Keybind: {comment_text(keybind)}")
+        lines.append(keybind_line(keybind, config_path))
+        lines.append("")
 
+    seen: set[tuple[str, str, str]] = set()
     count = 0
-    for entry in apps:
-        if count >= MAX_APPS:
-            break
-        if not isinstance(entry, dict):
+    for app in entries:
+        key, line = rule_line(app)
+        if key in seen:
             continue
-        name = clean_string(entry.get("name"))
-        raw_class = entry.get("class")
-        win_class = raw_class.strip() if isinstance(raw_class, str) else ""
-        if not win_class or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in win_class):
-            continue
-        target = workspace_target(entry.get("workspace"))
-        if not name or not target or not valid_command(entry.get("command")):
-            continue
+        seen.add(key)
+        target = app["workspace"]
         ws_str = target if "silent" in target.split() else f"{target} silent"
-
-        lines.append(f"-- Workspace {comment_text(ws_str.split()[0])}: {name}")
-        pattern = lua_escape(regex_anchor(win_class))
-        lines.append(f'o.window({{ class = "{pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})')
+        lines.append(f"-- Workspace {comment_text(ws_str.split()[0])}: {app['name']}")
+        lines.append(line)
         lines.append("")
         count += 1
 
     if count == 0:
-        raise ValueError("no apps with both 'class' and a valid 'workspace' found")
+        raise ValueError("no apps with 'class' or 'matchTitle' and a valid 'workspace' found")
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -158,9 +594,47 @@ def atomic_write(out_path: Path, text: str) -> None:
         raise
 
 
+def write_init_config(dest: Path, apps_query: str | None, force: bool) -> None:
+    if str(dest) == "" or str(dest) == ".":
+        raise ValueError("invalid --init path")
+    if dest.exists() and not force:
+        raise FileExistsError(f"config already exists: {dest} (pass --force to overwrite)")
+    discovered = discover_apps()
+    if apps_query is not None:
+        queries = [item.strip() for item in apps_query.split(",") if item.strip()]
+        if not queries:
+            raise ValueError("--apps requires a comma-separated list of applications")
+        selection: list[dict] = []
+        used: set[str] = set()
+        for query in queries:
+            app = find_app(discovered, query, used)
+            if app is None:
+                print(f"warning: no installed application matched: {query}", file=sys.stderr)
+                continue
+            used.add(app["desktopId"])
+            selection.append(app)
+        if not selection:
+            raise ValueError("no installed applications matched --apps")
+    else:
+        selection = default_init_selection(discovered)
+        if not selection:
+            raise ValueError("no installed applications found")
+    config = build_init_config(selection)
+
+    if dest.exists() and force:
+        backup = backup_path(dest)
+        shutil.copy2(dest, backup)
+        print(f"Backup created: {backup}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+    atomic_write(dest, text)
+    print(f"Wrote {dest}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate Hyprland Lua silent workspace rules from config.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to workspace-launcher.json")
+    parser.add_argument("--profile", default=None, help="Generate rules only for this configured profile")
     parser.add_argument(
         "--write",
         nargs="?",
@@ -169,9 +643,52 @@ def main() -> int:
         metavar="PATH",
         help=f"Write rules to PATH (default: {DEFAULT_OUTPUT}), creating a timestamped backup if it exists",
     )
+    parser.add_argument(
+        "--discover",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="QUERY",
+        help="List installed .desktop applications as JSON, optionally filtered by comma-separated substrings",
+    )
+    parser.add_argument(
+        "--init",
+        nargs="?",
+        const=str(DEFAULT_CONFIG),
+        default=None,
+        metavar="PATH",
+        help=f"Create an initial workspace-launcher.json at PATH (default: {DEFAULT_CONFIG})",
+    )
+    parser.add_argument(
+        "--apps",
+        default=None,
+        metavar="LIST",
+        help="With --init: comma-separated app queries used to select and order apps",
+    )
+    parser.add_argument("--force", action="store_true", help="With --init: overwrite existing PATH after a timestamped backup")
+    parser.add_argument("--bind", default=None, metavar="KEYBIND", help="Override the root JSON 'keybind' for generated Lua rules")
     args = parser.parse_args()
 
-    lua_text = generate_lua(args.config.expanduser())
+    try:
+        if args.discover is not None and args.init is not None:
+            raise ValueError("--discover and --init cannot be used together")
+        if args.discover is not None:
+            apps = filter_discovered(discover_apps(), args.discover)
+            print(json.dumps(apps, indent=2, ensure_ascii=False))
+            return 0
+        if args.init is not None:
+            write_init_config(Path(args.init).expanduser(), args.apps, args.force)
+            return 0
+        keybind_override = None
+        if args.bind is not None:
+            normalized = normalize_keybind(args.bind)
+            if not normalized:
+                raise ValueError("invalid --bind value (max 64 chars, no quotes or control characters)")
+            keybind_override = normalized
+        lua_text = generate_lua(args.config.expanduser(), args.profile, keybind_override)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     if args.write is None:
         print(lua_text, end="")
         return 0

@@ -10,7 +10,9 @@ BarWidget {
   moduleName: "ltm.workspace-launcher"
 
   readonly property int maxApps: 32
+  readonly property int maxProfiles: 16
   readonly property int maxNameLength: 80
+  readonly property int maxProfileNameLength: 40
   readonly property color barForeground: root.bar ? root.bar.barForeground : Commons.Color.foreground
   readonly property string homeDir: Quickshell.env("HOME") || ""
   readonly property string configHome: {
@@ -18,6 +20,13 @@ BarWidget {
     if (xdg !== "" && xdg.charAt(0) === "/") return xdg.replace(/\/+$/, "")
     return root.homeDir + "/.config"
   }
+  readonly property string stateHome: {
+    var xdg = String(Quickshell.env("XDG_STATE_HOME") || "").trim()
+    if (xdg !== "" && xdg.charAt(0) === "/") return xdg.replace(/\/+$/, "")
+    return root.homeDir + "/.local/state"
+  }
+  readonly property string stateDir: root.stateHome + "/omarchy-workspace-launcher"
+  readonly property string activeProfilePath: root.stateDir + "/active-profile"
   readonly property string defaultConfigPath: root.configHome + "/omarchy/workspace-launcher.json"
   readonly property string configuredPath: root.expandPath(root.setting("configPath", "") || "")
   readonly property string configPath: root.configuredPath !== "" ? root.configuredPath : root.defaultConfigPath
@@ -25,20 +34,55 @@ BarWidget {
     var url = String(Qt.resolvedUrl("bin/launch-setup"))
     return url.indexOf("file://") === 0 ? decodeURIComponent(url.slice(7)) : url
   }
+  readonly property string generatorScript: {
+    var url = String(Qt.resolvedUrl("bin/generate-hypr-rules"))
+    return url.indexOf("file://") === 0 ? decodeURIComponent(url.slice(7)) : url
+  }
   readonly property string exampleConfigPath: {
     var url = String(Qt.resolvedUrl("examples/workspace-launcher.json"))
     return url.indexOf("file://") === 0 ? decodeURIComponent(url.slice(7)) : url
   }
 
-  property var parsedApps: []
+  property var rootApps: []
+  property var profiles: []
+  property string defaultProfileName: ""
+  property string selectedProfileName: ""
+  property string profileStateName: ""
+  property string pendingProfileWrite: ""
   property var appStatuses: ({})
   property string configIcon: ""
   property bool popupOpen: false
   property bool statusRefreshPending: false
 
+  readonly property string activeProfileName: {
+    if (root.profiles.length === 0) return ""
+    var candidates = [root.selectedProfileName, root.profileStateName, root.defaultProfileName, root.profiles[0].name]
+    for (var i = 0; i < candidates.length; i++) {
+      var name = String(candidates[i] || "")
+      if (name !== "" && root.profileExists(name)) return name
+    }
+    return String(root.profiles[0].name || "")
+  }
+
+  readonly property var activeProfile: root.profileByName(root.activeProfileName)
+
+  readonly property string activeProfileIcon: {
+    var profile = root.activeProfile
+    return profile && typeof profile.icon === "string" ? profile.icon : ""
+  }
+
+  readonly property var parsedApps: {
+    if (root.profiles.length > 0) {
+      var profile = root.activeProfile
+      return profile && profile.apps ? profile.apps : []
+    }
+    return root.rootApps
+  }
+
   readonly property string iconGlyph: {
     var overrideIcon = root.sanitizeIcon(root.setting("icon", "") || "")
     if (overrideIcon !== "") return overrideIcon
+    if (root.profiles.length > 0 && root.activeProfileIcon !== "") return root.activeProfileIcon
     return root.configIcon !== "" ? root.configIcon : "󰊗"
   }
 
@@ -49,6 +93,9 @@ BarWidget {
     var names = []
     for (var i = 0; i < root.parsedApps.length; i++) {
       names.push(root.neutralizeMarkup(root.parsedApps[i].name))
+    }
+    if (root.profiles.length > 0) {
+      return strings.t("tooltip.profileWithApps").arg(root.neutralizeMarkup(root.activeProfileName)).arg(names.join(", "))
     }
     return strings.t("tooltip.withApps").arg(names.join(", "))
   }
@@ -106,6 +153,53 @@ BarWidget {
       .trim()
   }
 
+  function parseApps(list) {
+    var clean = []
+    if (!Array.isArray(list)) return clean
+    for (var i = 0; i < list.length && clean.length < root.maxApps; i++) {
+      var entry = list[i]
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
+      var name = typeof entry.name === "string"
+        ? entry.name.trim().slice(0, root.maxNameLength) : ""
+      if (!name || !root.validCommand(entry.command)) continue
+      var ws = entry.workspace
+      var wsLabel = ""
+      if (typeof ws === "number" && Math.floor(ws) === ws && ws >= 1) {
+        wsLabel = String(ws)
+      } else if (typeof ws === "string" && ws.trim() !== "") {
+        wsLabel = ws.trim().slice(0, 64)
+      }
+      clean.push({ name: name, workspace: wsLabel })
+    }
+    return clean
+  }
+
+  function validProfileName(value) {
+    if (typeof value !== "string") return ""
+    var name = value.trim()
+    if (name === "" || name.length > root.maxProfileNameLength) return ""
+    if (/[\u0000-\u001f\u007f]/.test(name)) return ""
+    return name
+  }
+
+  function profileExists(name) {
+    var key = String(name || "")
+    if (key === "") return false
+    for (var i = 0; i < root.profiles.length; i++) {
+      if (root.profiles[i].name === key) return true
+    }
+    return false
+  }
+
+  function profileByName(name) {
+    var key = String(name || "")
+    if (key === "") return null
+    for (var i = 0; i < root.profiles.length; i++) {
+      if (root.profiles[i].name === key) return root.profiles[i]
+    }
+    return null
+  }
+
   function parseConfig(raw) {
     try {
       var text = String(raw || "")
@@ -119,25 +213,32 @@ BarWidget {
         return
       }
       var icon = typeof data.icon === "string" ? root.sanitizeIcon(data.icon) : ""
-      var list = Array.isArray(data.apps) ? data.apps : []
-      var clean = []
-      for (var i = 0; i < list.length && clean.length < root.maxApps; i++) {
-        var entry = list[i]
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue
-        var name = typeof entry.name === "string"
-          ? entry.name.trim().slice(0, root.maxNameLength) : ""
-        if (!name || !root.validCommand(entry.command)) continue
-        var ws = entry.workspace
-        var wsLabel = ""
-        if (typeof ws === "number" && Math.floor(ws) === ws && ws >= 1) {
-          wsLabel = String(ws)
-        } else if (typeof ws === "string" && ws.trim() !== "") {
-          wsLabel = ws.trim().slice(0, 64)
-        }
-        clean.push({ name: name, workspace: wsLabel })
+      var clean = root.parseApps(Array.isArray(data.apps) ? data.apps : [])
+      var cleanProfiles = []
+      var rawProfiles = Array.isArray(data.profiles) ? data.profiles : []
+      var seen = {}
+      for (var p = 0; p < rawProfiles.length && cleanProfiles.length < root.maxProfiles; p++) {
+        var profile = rawProfiles[p]
+        if (!profile || typeof profile !== "object" || Array.isArray(profile)) continue
+        var profileName = root.validProfileName(profile.name)
+        if (profileName === "" || seen[profileName] === true) continue
+        if (!Array.isArray(profile.apps)) continue
+        var profileIcon = typeof profile.icon === "string" ? root.sanitizeIcon(profile.icon) : ""
+        seen[profileName] = true
+        cleanProfiles.push({
+          name: profileName,
+          icon: profileIcon,
+          apps: root.parseApps(profile.apps)
+        })
+      }
+      var defaultProfile = typeof data.defaultProfile === "string" ? data.defaultProfile.trim() : ""
+      if (defaultProfile.length > root.maxProfileNameLength || /[\u0000-\u001f\u007f]/.test(defaultProfile)) {
+        defaultProfile = ""
       }
       root.configIcon = icon
-      root.parsedApps = clean
+      root.rootApps = clean
+      root.profiles = cleanProfiles
+      root.defaultProfileName = defaultProfile
     } catch (e) {
       root.clearConfig()
     }
@@ -145,13 +246,57 @@ BarWidget {
 
   function clearConfig() {
     root.configIcon = ""
-    root.parsedApps = []
+    root.rootApps = []
+    root.profiles = []
+    root.defaultProfileName = ""
+  }
+
+  function writeActiveProfile(name) {
+    if (!root.bar) return
+    root.pendingProfileWrite = name
+    if (!mkdirProcess.running) {
+      mkdirProcess.command = ["mkdir", "-p", root.stateDir]
+      mkdirProcess.running = true
+    }
+  }
+
+  function applyProfile(name) {
+    var profile = root.profileByName(name)
+    if (!profile) return
+    if (root.activeProfileName === profile.name && root.selectedProfileName === profile.name) return
+    root.selectedProfileName = profile.name
+    root.profileStateName = profile.name
+    root.appStatuses = ({})
+    root.writeActiveProfile(profile.name)
+    root.refreshStatus()
+  }
+
+  function selectProfile(name) {
+    root.applyProfile(name)
+  }
+
+  function cycleProfile(step) {
+    if (root.profiles.length < 2) return
+    var current = root.activeProfileName
+    var index = 0
+    for (var i = 0; i < root.profiles.length; i++) {
+      if (root.profiles[i].name === current) {
+        index = i
+        break
+      }
+    }
+    var count = root.profiles.length
+    var next = ((index + Number(step || 0)) % count + count) % count
+    root.applyProfile(root.profiles[next].name)
   }
 
   function launcherCommand(extraArgs) {
     var cmd = Commons.Util.shellQuote(root.launcherScript)
     if (root.configuredPath !== "") {
       cmd += " --config " + Commons.Util.shellQuote(root.configuredPath)
+    }
+    if (root.profiles.length > 0 && root.activeProfileName !== "") {
+      cmd += " --profile " + Commons.Util.shellQuote(root.activeProfileName)
     }
     for (var i = 0; i < extraArgs.length; i++) {
       cmd += " " + Commons.Util.shellQuote(extraArgs[i])
@@ -185,6 +330,15 @@ BarWidget {
     configReloadTimer.restart()
   }
 
+  function createDiscoveredConfig() {
+    if (!root.bar) return
+    var cmd = Commons.Util.shellQuote(root.generatorScript)
+      + " --init " + Commons.Util.shellQuote(root.configPath)
+    root.bar.run(cmd)
+    configFile.reload()
+    configReloadTimer.restart()
+  }
+
   function refreshStatus() {
     if (!root.launcherScript) return
     if (statusProcess.running) {
@@ -195,6 +349,10 @@ BarWidget {
     if (root.configuredPath !== "") {
       cmd.push("--config")
       cmd.push(root.configuredPath)
+    }
+    if (root.profiles.length > 0 && root.activeProfileName !== "") {
+      cmd.push("--profile")
+      cmd.push(root.activeProfileName)
     }
     statusProcess.command = cmd
     statusProcess.running = true
@@ -269,6 +427,20 @@ BarWidget {
     onLoadFailed: root.clearConfig()
   }
 
+  FileView {
+    id: activeProfileFile
+    path: root.activeProfilePath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      var value = String(text() || "").trim().slice(0, root.maxProfileNameLength + 1)
+      root.profileStateName = value
+    }
+    onLoadFailed: root.profileStateName = ""
+    onFileChanged: reload()
+  }
+
   Process {
     id: statusProcess
     stdout: StdioCollector {
@@ -279,6 +451,16 @@ BarWidget {
       if (root.statusRefreshPending) {
         root.statusRefreshPending = false
         root.refreshStatus()
+      }
+    }
+  }
+
+  Process {
+    id: mkdirProcess
+    onExited: function(code) {
+      if (root.pendingProfileWrite !== "") {
+        activeProfileFile.setText(root.pendingProfileWrite + "\n")
+        root.pendingProfileWrite = ""
       }
     }
   }
@@ -320,10 +502,15 @@ BarWidget {
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.RightButton) {
         root.popupOpen = !root.popupOpen
+      } else if (mouseButton === Qt.MiddleButton) {
+        root.cycleProfile(1)
       } else if (mouseButton === Qt.LeftButton) {
         root.popupOpen = false
         root.launchSetup(false)
       }
+    }
+    onWheelMoved: function(delta) {
+      if (root.profiles.length >= 2 && delta !== 0) root.cycleProfile(delta < 0 ? 1 : -1)
     }
   }
 
@@ -348,6 +535,53 @@ BarWidget {
         font.family: Style.font.family
         font.pixelSize: Style.font.subtitle
         font.bold: true
+      }
+
+      Flow {
+        visible: root.profiles.length >= 2
+        width: parent.width
+        spacing: Style.space(4)
+
+        Repeater {
+          model: root.profiles
+
+          Rectangle {
+            id: profileChip
+            required property var modelData
+            readonly property bool isActive: profileChip.modelData.name === root.activeProfileName
+            width: profileChipText.implicitWidth + Style.space(14)
+            height: Style.space(24)
+            radius: Style.space(5)
+            color: profileChip.isActive
+              ? Commons.Color.accent
+              : (profileChipArea.containsMouse
+                ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                : "transparent")
+
+            Behavior on color {
+              ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+            }
+
+            Text {
+              id: profileChipText
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: profileChip.modelData.name
+              color: profileChip.isActive ? Commons.Color.background : Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.bodySmall
+              font.bold: profileChip.isActive
+            }
+
+            MouseArea {
+              id: profileChipArea
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.selectProfile(profileChip.modelData.name)
+            }
+          }
+        }
       }
 
       Text {
@@ -481,6 +715,36 @@ BarWidget {
           hoverEnabled: true
           cursorShape: Qt.PointingHandCursor
           onClicked: root.createDefaultConfig()
+        }
+      }
+
+      Rectangle {
+        visible: root.parsedApps.length === 0
+        width: parent.width
+        height: Style.space(30)
+        radius: Style.space(6)
+        color: initArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+
+        Behavior on color {
+          ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+        }
+
+        Text {
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: strings.t("popup.initConfig")
+          color: initArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+          font.bold: true
+        }
+
+        MouseArea {
+          id: initArea
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.createDiscoveredConfig()
         }
       }
 
