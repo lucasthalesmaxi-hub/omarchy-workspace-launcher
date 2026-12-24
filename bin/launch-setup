@@ -618,22 +618,19 @@ def focus_app_window(app: dict, timeout: float = 15.0) -> bool:
             if isinstance(address, str) and ADDRESS_RE.fullmatch(address) and window_matches(app, client):
                 matches.append(client)
         if matches:
-            target = sanitize_dispatch_workspace(str(app.get("workspace", "")))
-            chosen = next((client for client in matches if workspace_matches(client.get("workspace"), target)), matches[0])
+            target = normalize_workspace(app.get("workspace", ""))
+            chosen = next(
+                (client for client in matches if target and workspace_matches(client.get("workspace"), target)),
+                matches[0],
+            )
             address = chosen["address"]
-            if target:
-                subprocess.run(
-                    ["hyprctl", "dispatch", "movetoworkspacesilent", f"{target},address:{address}"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, timeout=5, check=False,
-                )
-                subprocess.run(
-                    ["hyprctl", "dispatch", "workspace", target],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL, timeout=5, check=False,
-                )
+            expression = (
+                "hl.dsp.focus({ window = "
+                + json.dumps("address:" + address, ensure_ascii=False)
+                + " })"
+            )
             result = subprocess.run(
-                ["hyprctl", "dispatch", "focuswindow", f"address:{address}"],
+                ["hyprctl", "dispatch", expression],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, timeout=5, check=False,
             )

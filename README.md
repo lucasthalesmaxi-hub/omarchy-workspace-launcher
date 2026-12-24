@@ -303,9 +303,9 @@ and adds the `require("hypr.workspace-launcher")` line atomically; it does not
 reload Hyprland.
 
 Selecting an app in the popup runs `launch-setup --app NAME --focus`: an open
-window is moved to its configured workspace and focused by its validated
-Hyprland address; a closed app is launched first, then focused when its window
-appears.
+window is focused by its validated Hyprland address, switching to the
+workspace that contains it; a closed app is launched first, then focused when
+its window appears.
 
 The service IPC target also exposes `launch`, `launchProfile PROFILE`,
 `teardown`, `teardownProfile PROFILE`, `switchProfile PROFILE`, `refreshStatus`,

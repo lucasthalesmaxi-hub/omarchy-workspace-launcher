@@ -2704,9 +2704,7 @@ EOF
 : >"$MOCK_HYPRCTL_LOG"
 MOCK_CLIENTS='[{"address":"0x123abc","class":"focus.App","mapped":true,"workspace":{"id":2,"name":"2"}},{"address":"not-an-address","class":"focus.App","mapped":true,"workspace":{"id":7,"name":"7"}}]' \
   "$LAUNCH" --config "$FOCUS_CFG" --app "Focus App" --focus --no-notify >/dev/null
-grep -Fq -- 'dispatch movetoworkspacesilent 7,address:0x123abc' "$MOCK_HYPRCTL_LOG"
-grep -Fq -- 'dispatch workspace 7' "$MOCK_HYPRCTL_LOG"
-grep -Fq -- 'dispatch focuswindow address:0x123abc' "$MOCK_HYPRCTL_LOG"
+grep -Fq -- 'dispatch hl.dsp.focus({ window = "address:0x123abc" })' "$MOCK_HYPRCTL_LOG"
 ! grep -Fq -- 'address:not-an-address' "$MOCK_HYPRCTL_LOG"
 grep -Fq 'root.launcherCommand(["--app", String(app.name || ""), "--focus"])' "$ROOT/BarWidget.qml"
 

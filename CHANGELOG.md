@@ -17,6 +17,17 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Fixed
 
+## [1.6.2] - 2026-12-24
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Use Omarchy's Lua-based Hyprland dispatcher to focus the matching window;
+  `hyprctl dispatch focuswindow ...` is not valid on this system.
+
 ## [1.6.1] - 2026-12-24
 
 ### Added
@@ -673,7 +684,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.4.0...v1.5.0
