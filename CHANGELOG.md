@@ -113,6 +113,23 @@ and this project uses semantic versioning.
   - Final validation (2026-12-23): 23 test blocks in `tests/test-scripts.sh`,
     `omarchy plugin validate .`, `qmllint` and `--doctor` on the real installed
     plugin config passed without errors.
+- **Improvement 5 — CI with GitHub Actions**
+  - New workflow in `.github/workflows/validate.yml`, triggered on pushes to
+    `main`, pull requests and manual dispatch (`workflow_dispatch`), with
+    read-only permissions and concurrency cancellation.
+  - `tests` job on `ubuntu-latest`: installs `jq` and `lua5.4` (creating the
+    `luac` alias expected by the suite) and runs `./tests/test-scripts.sh`.
+  - `omarchy-validators` job: sparse-clones Omarchy's `bin/` validator and
+    `shell/` QML modules, then runs `omarchy plugin validate .` and
+    `qmllint -I /omarchy/shell BarWidget.qml` inside an `archlinux:base`
+    container with Qt 6 (`qt6-declarative`).
+  - Both jobs use `set -euo pipefail` and fail immediately if the test suite,
+    manifest validator or `qmllint` exits non-zero.
+  - Made the long process-name test in `tests/test-scripts.sh` portable to
+    Ubuntu runners using uutils coreutils by setting the process `comm` via
+    `/proc/self/comm` instead of symlinking `/bin/sleep`.
+  - README updated with the workflow status badge and a CI section describing
+    the jobs and how to run them locally.
 
 ### Changed
 
@@ -133,7 +150,7 @@ and this project uses semantic versioning.
 - [x] 2. Diagnostics command `--doctor` / `--validate`
 - [x] 3. Flexible window matching per application
 - [x] 4. Templates, presets and preview
-- [ ] 5. CI with GitHub Actions
+- [x] 5. CI with GitHub Actions
 - [ ] 6. Versioning, changelog and releases
 - [ ] 7. More languages
 - [ ] 8. More actions in the popup

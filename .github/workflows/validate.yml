@@ -1,0 +1,65 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Shell and Python tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq lua5.4
+          sudo ln -sf "$(command -v luac5.4)" /usr/local/bin/luac
+          python3 --version
+          jq --version
+          luac -v
+      - name: Run test suite
+        run: ./tests/test-scripts.sh
+
+  omarchy-validators:
+    name: Omarchy validators
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch Omarchy validator and QML modules
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://github.com/omacom/omarchy.git "$RUNNER_TEMP/omarchy"
+          git -C "$RUNNER_TEMP/omarchy" sparse-checkout set bin shell
+      - name: Run Omarchy validators in Arch Linux
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work:ro" \
+            -v "$RUNNER_TEMP/omarchy:/omarchy:ro" \
+            -w /work \
+            archlinux:base \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed jq qt6-declarative >/dev/null
+              /omarchy/bin/omarchy plugin validate /work
+              qmllint_bin=/usr/lib/qt6/bin/qmllint
+              [ -x "$qmllint_bin" ] || qmllint_bin=qmllint
+              "$qmllint_bin" -I /omarchy/shell /work/BarWidget.qml
+            '

@@ -4,6 +4,8 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 
 ![Workspace Launcher preview](preview.png)
 
+[![Validate](https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/actions/workflows/validate.yml)
+
 ## Features
 
 - **No hardcoded apps:** configure everything in `~/.config/omarchy/workspace-launcher.json`.
@@ -306,6 +308,15 @@ omarchy plugin validate .
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" BarWidget.qml
 ./tests/test-scripts.sh
 ```
+
+### Continuous integration (GitHub Actions)
+
+The [`.github/workflows/validate.yml`](.github/workflows/validate.yml) workflow runs on every push to `main`, on every pull request, and on manual dispatch. Two independent jobs run in parallel with read-only repository permissions, and each fails immediately when a command exits non-zero:
+
+- **Shell and Python tests:** runs on `ubuntu-latest`, installs `jq` and `lua5.4` (with a `luac` symlink) and runs `./tests/test-scripts.sh`.
+- **Omarchy validators:** fetches Omarchy's `bin/` validator and `shell/` QML modules, then runs `omarchy plugin validate .` and `qmllint -I <omarchy>/shell BarWidget.qml` inside an Arch Linux container with Qt 6.
+
+The status badge at the top of this README reflects the latest run on `main`. You can reproduce the jobs locally with the commands above and with `docker run --rm -v "$PWD:/work:ro" archlinux:base ...` if Docker is available.
 
 ## Changelog
 

@@ -300,12 +300,18 @@ grep -Fqx -- "$(id -u)" "$MOCK_PGREP_LOG"
 grep -Fqx -- "--" "$MOCK_PGREP_LOG"
 grep -Fqx -- "shortproc" "$MOCK_PGREP_LOG"
 
-ln -s /bin/sleep "$TMP/google-chrome-stable"
-"$TMP/google-chrome-stable" 30 &
+python3 -c 'import time; open("/proc/self/comm", "w").write("google-chrome-stable"[:15]); time.sleep(30)' &
 LONG_PID=$!
 cleanup_long() { kill "$LONG_PID" 2>/dev/null || true; }
 trap 'cleanup_long; rm -rf "$TMP"' EXIT
-sleep 0.1
+# Wait for the process to rename its kernel comm field (truncated to 15 bytes).
+for _ in {1..100}; do
+  if [ "$(cat "/proc/$LONG_PID/comm" 2>/dev/null || true)" = "google-chrome-s" ]; then
+    break
+  fi
+  sleep 0.05
+done
+test "$(cat "/proc/$LONG_PID/comm" 2>/dev/null || true)" = "google-chrome-s"
 cat >"$TMP/process-long.json" <<'EOF'
 {"notify": false, "apps": [{"name": "Chrome Stable", "command": ["/bin/true"], "process": "google-chrome-stable", "workspace": 1}]}
 EOF
