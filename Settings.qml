@@ -389,6 +389,14 @@ Item {
     }
   }
 
+  function silenceReminder() {
+    if (root.service && typeof root.service.silenceReminder === "function") {
+      root.service.silenceReminder()
+      root.notice = strings.t("settings.reminderSilenced")
+      noticeTimer.restart()
+    }
+  }
+
   function open(payloadJson) {
     var payload = {}
     try { payload = JSON.parse(String(payloadJson || "{}")) || {} } catch (e) { payload = {} }
@@ -580,6 +588,9 @@ Item {
               }
 
               Button {
+                Accessible.role: Accessible.Button
+                Accessible.name: text
+                tooltipText: text
                 text: strings.t("settings.close")
                 focusable: true
                 foreground: Commons.Color.popups.text
@@ -673,6 +684,18 @@ Item {
                         id: profileChip
                         required property var modelData
                         readonly property bool active: String(profileChip.modelData) === root.selectedProfile
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: strings.t("settings.selectProfile").arg(String(profileChip.modelData))
+                        Accessible.description: strings.t("settings.selectProfile").arg(String(profileChip.modelData))
+                        border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+                        border.color: Commons.Color.accent
+                        Keys.onPressed: function(event) {
+                          if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                            root.selectProfile(String(profileChip.modelData))
+                            event.accepted = true
+                          }
+                        }
                         width: profileChipText.implicitWidth + Style.space(16)
                         height: Style.space(26)
                         radius: Style.space(5)
@@ -698,7 +721,13 @@ Item {
                           anchors.fill: parent
                           hoverEnabled: true
                           cursorShape: Qt.PointingHandCursor
+                          onPressed: profileChip.forceActiveFocus()
                           onClicked: root.selectProfile(String(profileChip.modelData))
+                        }
+
+                        PanelToolTip {
+                          visible: profileChipArea.containsMouse
+                          text: strings.t("settings.selectProfile").arg(String(profileChip.modelData))
                         }
                       }
                     }
@@ -720,6 +749,9 @@ Item {
                   }
 
                   Button {
+                    Accessible.role: Accessible.Button
+                    Accessible.name: text
+                    tooltipText: text
                     text: strings.t("settings.wizard")
                     focusable: true
                     foreground: Commons.Color.popups.text
@@ -729,6 +761,9 @@ Item {
                   }
 
                   Button {
+                    Accessible.role: Accessible.Button
+                    Accessible.name: text
+                    tooltipText: text
                     text: strings.t("settings.refresh")
                     focusable: true
                     foreground: Commons.Color.popups.text
@@ -821,20 +856,26 @@ Item {
                         PanelActionButton {
                           iconText: "✎"
                           size: Style.space(24)
-                          focusable: false
+                          focusable: true
                           foreground: Commons.Color.popups.text
                           hoverColor: Commons.Color.accent
                           tooltipText: strings.t("popup.action.edit")
+                          Accessible.role: Accessible.Button
+                          Accessible.name: strings.t("popup.action.edit")
+                          Accessible.description: strings.t("popup.action.edit")
                           onClicked: root.startEditApp(appRow.modelData.index)
                         }
 
                         PanelActionButton {
                           iconText: "✕"
                           size: Style.space(24)
-                          focusable: false
+                          focusable: true
                           foreground: Commons.Color.popups.text
                           hoverColor: Commons.Color.urgent
                           tooltipText: strings.t("popup.action.remove")
+                          Accessible.role: Accessible.Button
+                          Accessible.name: strings.t("popup.action.remove")
+                          Accessible.description: strings.t("popup.action.remove")
                           onClicked: root.requestRemoveApp(appRow.modelData.index)
                         }
                       }
@@ -867,6 +908,7 @@ Item {
                     }
 
                     TextField {
+                      Accessible.name: strings.t("popup.editName")
                       Layout.fillWidth: true
                       placeholderText: strings.t("popup.editName")
                       text: root.editName
@@ -879,6 +921,7 @@ Item {
                     }
 
                     TextField {
+                      Accessible.name: strings.t("popup.editWorkspace")
                       Layout.fillWidth: true
                       placeholderText: strings.t("popup.editWorkspace")
                       text: root.editWorkspace
@@ -891,6 +934,7 @@ Item {
                     }
 
                     TextField {
+                      Accessible.name: strings.t("popup.editClass")
                       Layout.fillWidth: true
                       placeholderText: strings.t("popup.editClass")
                       text: root.editClass
@@ -903,6 +947,7 @@ Item {
                     }
 
                     TextField {
+                      Accessible.name: strings.t("settings.matchTitle")
                       Layout.fillWidth: true
                       placeholderText: strings.t("settings.matchTitle")
                       text: root.editMatchTitle
@@ -918,6 +963,9 @@ Item {
                       spacing: Style.space(6)
 
                       Button {
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        tooltipText: text
                         text: strings.t("popup.cancel")
                         focusable: true
                         foreground: Commons.Color.popups.text
@@ -927,6 +975,9 @@ Item {
                       }
 
                       Button {
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        tooltipText: text
                         text: root.mutationSaving ? strings.t("popup.saving") : strings.t("popup.save")
                         enabled: !root.mutationSaving
                         focusable: true
@@ -968,6 +1019,9 @@ Item {
                       spacing: Style.space(6)
 
                       Button {
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        tooltipText: text
                         text: strings.t("popup.cancel")
                         focusable: true
                         foreground: Commons.Color.popups.text
@@ -977,6 +1031,9 @@ Item {
                       }
 
                       Button {
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        tooltipText: text
                         text: root.mutationSaving ? strings.t("popup.saving") : strings.t("popup.removeConfirmAction")
                         enabled: !root.mutationSaving
                         focusable: true
@@ -1046,6 +1103,7 @@ Item {
                     }
 
                     TextField {
+                      Accessible.name: strings.t("settings.icon")
                       Layout.fillWidth: true
                       text: root.generalIcon
                       foreground: Commons.Color.popups.text
@@ -1074,6 +1132,9 @@ Item {
                     }
 
                     Button {
+                      Accessible.role: Accessible.Button
+                      Accessible.name: text
+                      tooltipText: text
                       text: root.generalNotify ? strings.t("settings.notifyOn") : strings.t("settings.notifyOff")
                       focusable: true
                       foreground: Commons.Color.popups.text
@@ -1099,6 +1160,7 @@ Item {
                     }
 
                     TextField {
+                      Accessible.name: strings.t("settings.launchGrace")
                       Layout.fillWidth: true
                       text: root.generalGrace
                       foreground: Commons.Color.popups.text
@@ -1126,6 +1188,7 @@ Item {
                     }
 
                     TextField {
+                      Accessible.name: strings.t("settings.keybind")
                       Layout.fillWidth: true
                       placeholderText: "SUPER + SHIFT + W"
                       text: root.generalKeybind
@@ -1154,6 +1217,7 @@ Item {
                     }
 
                     TextField {
+                      Accessible.name: strings.t("settings.defaultProfile")
                       Layout.fillWidth: true
                       text: root.generalDefaultProfile
                       foreground: Commons.Color.popups.text
@@ -1169,14 +1233,35 @@ Item {
                     Layout.fillWidth: true
                     spacing: Style.space(8)
 
-                    Button {
-                      text: root.mutationSaving ? strings.t("popup.saving") : strings.t("settings.saveGeneral")
-                      enabled: root.configLoaded && !root.mutationSaving
-                      focusable: true
-                      foreground: Commons.Color.popups.text
-                      accent: Commons.Color.accent
-                      fontSize: Style.font.bodySmall
-                      onClicked: root.saveGeneral()
+                    RowLayout {
+                      Layout.fillWidth: true
+                      spacing: Style.space(8)
+
+                      Button {
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        tooltipText: text
+                        text: root.mutationSaving ? strings.t("popup.saving") : strings.t("settings.saveGeneral")
+                        enabled: root.configLoaded && !root.mutationSaving
+                        focusable: true
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.accent
+                        fontSize: Style.font.bodySmall
+                        onClicked: root.saveGeneral()
+                      }
+
+                      Button {
+                        Accessible.role: Accessible.Button
+                        Accessible.name: text
+                        tooltipText: text
+                        text: strings.t("settings.silenceReminder")
+                        enabled: root.service !== null
+                        focusable: true
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.accent
+                        fontSize: Style.font.bodySmall
+                        onClicked: root.silenceReminder()
+                      }
                     }
                   }
                 }

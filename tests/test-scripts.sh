@@ -1719,9 +1719,9 @@ grep -Fq 'enforceWorkspace' "$ROOT/README.md"
 
 echo "29) Test declarative widget settings (manifest defaults/schema, overrides)"
 jq -e '.barWidget.defaults | type == "object"' "$ROOT/manifest.json" >/dev/null
-jq -e '.barWidget.schema | type == "array" and length == 10' "$ROOT/manifest.json" >/dev/null
-jq -e '(.barWidget.defaults | keys | length) == 10' "$ROOT/manifest.json" >/dev/null
-for SETTING_KEY in configPath icon tooltip notify launchGraceSeconds keybind defaultProfile apps badge alertHighlight; do
+jq -e '.barWidget.schema | type == "array" and length == 13' "$ROOT/manifest.json" >/dev/null
+jq -e '(.barWidget.defaults | keys | length) == 13' "$ROOT/manifest.json" >/dev/null
+for SETTING_KEY in configPath icon tooltip notify launchGraceSeconds keybind defaultProfile apps badge alertHighlight reminder reminderAfterHour reminderRepeatMinutes; do
   jq -e --arg key "$SETTING_KEY" '.barWidget.defaults | has($key)' "$ROOT/manifest.json" >/dev/null
   jq -e --arg key "$SETTING_KEY" '[.barWidget.schema[] | select(.key == $key)] | length == 1' "$ROOT/manifest.json" >/dev/null
   jq -e --arg key "$SETTING_KEY" '
@@ -2374,5 +2374,135 @@ grep -Fq 'Future 6' "$ROOT/CHANGELOG.md"
 grep -Fq 'Future 7' "$ROOT/CHANGELOG.md"
 grep -Fq -- '- [x] 6. One-command support report (`--support-report`)' "$ROOT/CHANGELOG.md"
 grep -Fq -- '- [x] 7. Named scenes/presets and safe restore' "$ROOT/CHANGELOG.md"
+
+echo "36) Test daily setup reminder settings, CLI check/silence and notifications"
+jq -e '.barWidget.defaults.reminder == "Off" and .barWidget.defaults.reminderAfterHour == 9 and .barWidget.defaults.reminderRepeatMinutes == 60' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "reminder") | .type == "enum" and .defaultValue == "Off" and (.options == ["Off", "Once", "Repeat"])' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "reminderAfterHour") | .type == "integer" and .min == 0 and .max == 23 and .defaultValue == 9' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "reminderRepeatMinutes") | .type == "integer" and .min == 5 and .max == 720 and .defaultValue == 60' "$ROOT/manifest.json" >/dev/null
+grep -Fq 'readonly property string reminderMode' "$ROOT/BarWidget.qml"
+grep -Fq 'configureReminder' "$ROOT/BarWidget.qml"
+grep -Fq 'onReminderConfigChanged' "$ROOT/BarWidget.qml"
+grep -Fq 'root.setting("reminder"' "$ROOT/BarWidget.qml"
+grep -Fq 'root.setting("reminderAfterHour"' "$ROOT/BarWidget.qml"
+grep -Fq 'root.setting("reminderRepeatMinutes"' "$ROOT/BarWidget.qml"
+grep -Fq 'property string reminderMode' "$ROOT/Service.qml"
+grep -Fq 'function configureReminder(options)' "$ROOT/Service.qml"
+grep -Fq 'function runReminderCheck()' "$ROOT/Service.qml"
+grep -Fq 'function silenceReminder()' "$ROOT/Service.qml"
+grep -Fq '"--reminder-check"' "$ROOT/Service.qml"
+grep -Fq '"--reminder-silence"' "$ROOT/Service.qml"
+grep -Fq 'id: reminderCheckTimer' "$ROOT/Service.qml"
+grep -Fq 'id: reminderProcess' "$ROOT/Service.qml"
+grep -Fq 'function silence(): void' "$ROOT/Service.qml"
+grep -Fq 'function remind(): void' "$ROOT/Service.qml"
+grep -Fq 'function silenceReminder()' "$ROOT/Settings.qml"
+grep -Fq 'settings.silenceReminder' "$ROOT/Settings.qml"
+grep -Fq 'reminder_body' "$ROOT/bin/launch-setup"
+
+REM_CFG="$TMP/reminder.json"
+cat >"$REM_CFG" <<'EOF'
+{
+  "notify": true,
+  "apps": [
+    { "name": "Reminder App", "command": ["/bin/true"], "class": "reminder.App", "workspace": 1 }
+  ]
+}
+EOF
+reminder_reset() {
+  rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+  : >"$MOCK_NOTIFY_LOG"
+}
+TODAY="$(date +%Y-%m-%d)"
+reminder_reset
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$REM_CFG" --reminder-check --reminder-mode once --reminder-after-hour 0 --reminder-repeat-minutes 60 --lang en >/dev/null
+grep -Fq -- "hasn't been launched today yet" "$MOCK_NOTIFY_LOG"
+jq -e --arg day "$TODAY" '.lastNotifiedDate == $day and (.lastNotifiedAt | type == "number")' "$XDG_STATE_HOME/omarchy-workspace-launcher/reminder.json" >/dev/null
+: >"$MOCK_NOTIFY_LOG"
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$REM_CFG" --reminder-check --reminder-mode once --reminder-after-hour 0 --reminder-repeat-minutes 60 --lang en >/dev/null
+test ! -s "$MOCK_NOTIFY_LOG"
+: >"$MOCK_NOTIFY_LOG"
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$REM_CFG" --reminder-check --reminder-mode repeat --reminder-after-hour 0 --reminder-repeat-minutes 60 --lang en >/dev/null
+test ! -s "$MOCK_NOTIFY_LOG"
+python3 - "$XDG_STATE_HOME/omarchy-workspace-launcher/reminder.json" <<'PY'
+import json, sys, time
+path = sys.argv[1]
+with open(path, encoding="utf-8") as fh:
+    data = json.load(fh)
+data["lastNotifiedAt"] = time.time() - 7200
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(data, fh)
+PY
+: >"$MOCK_NOTIFY_LOG"
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$REM_CFG" --reminder-check --reminder-mode repeat --reminder-after-hour 0 --reminder-repeat-minutes 60 --lang en >/dev/null
+grep -Fq -- "hasn't been launched today yet" "$MOCK_NOTIFY_LOG"
+: >"$MOCK_NOTIFY_LOG"
+"$LAUNCH" --reminder-silence >/dev/null
+jq -e --arg day "$TODAY" '.silencedDate == $day' "$XDG_STATE_HOME/omarchy-workspace-launcher/reminder.json" >/dev/null
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$REM_CFG" --reminder-check --reminder-mode repeat --reminder-after-hour 0 --reminder-repeat-minutes 60 --lang en >/dev/null
+test ! -s "$MOCK_NOTIFY_LOG"
+reminder_reset
+MOCK_CLIENTS='[{"class":"reminder.App"}]' "$LAUNCH" --config "$REM_CFG" --reminder-check --reminder-mode once --reminder-after-hour 0 --lang en >/dev/null
+test ! -s "$MOCK_NOTIFY_LOG"
+reminder_reset
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$REM_CFG" --lang en >/dev/null
+: >"$MOCK_NOTIFY_LOG"
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$REM_CFG" --reminder-check --reminder-mode once --reminder-after-hour 0 --lang en >/dev/null
+test ! -s "$MOCK_NOTIFY_LOG"
+cat >"$TMP/reminder-off.json" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    { "name": "Reminder App", "command": ["/bin/true"], "class": "reminder.App", "workspace": 1 }
+  ]
+}
+EOF
+reminder_reset
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$TMP/reminder-off.json" --reminder-check --reminder-mode once --reminder-after-hour 0 --lang en >/dev/null
+test ! -s "$MOCK_NOTIFY_LOG"
+reminder_reset
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$REM_CFG" --reminder-check --reminder-mode once --reminder-after-hour 0 --lang pt-BR >/dev/null
+grep -Fq -- "ainda não foi aberto hoje" "$MOCK_NOTIFY_LOG"
+if [ "$(date +%H)" -lt 23 ]; then
+  reminder_reset
+  MOCK_CLIENTS='[]' "$LAUNCH" --config "$REM_CFG" --reminder-check --reminder-mode once --reminder-after-hour 23 --lang en >/dev/null
+  test ! -s "$MOCK_NOTIFY_LOG"
+fi
+grep -Fq -- '--reminder-silence' "$ROOT/README.md"
+grep -Fq 'omarchy-shell ltm.workspace-launcher silence' "$ROOT/README.md"
+grep -Fq 'Future 8' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 8. Reminders/scheduling' "$ROOT/CHANGELOG.md"
+
+echo "37) Test accessibility (focus, Tab/Enter, tooltips and accessible names)"
+grep -Fq 'Accessible.role: Accessible.Button' "$ROOT/BarWidget.qml"
+grep -Fq 'Accessible.name: strings.t("popup.title")' "$ROOT/BarWidget.qml"
+grep -Fq 'Accessible.name: strings.t("popup.searchPlaceholder")' "$ROOT/BarWidget.qml"
+grep -Fq 'Accessible.name: strings.t("wizard.moveUp")' "$ROOT/BarWidget.qml"
+grep -Fq 'Accessible.name: strings.t("wizard.workspaceIncrease")' "$ROOT/BarWidget.qml"
+grep -Fq 'activeFocusOnTab: true' "$ROOT/BarWidget.qml"
+grep -Fq 'activeFocusOnTab: visible' "$ROOT/BarWidget.qml"
+grep -Fq 'focusable: true' "$ROOT/BarWidget.qml"
+grep -Fq 'PanelToolTip {' "$ROOT/BarWidget.qml"
+grep -Fq 'var searchFocused = popupSearchField && popupSearchField.activeFocus' "$ROOT/BarWidget.qml"
+grep -Fq 'var keysFocused = popupKeys.activeFocus' "$ROOT/BarWidget.qml"
+grep -Fq 'if (!searchFocused && !keysFocused) return' "$ROOT/BarWidget.qml"
+grep -Fq 'Accessible.role: Accessible.Button' "$ROOT/Settings.qml"
+grep -Fq 'Accessible.name: text' "$ROOT/Settings.qml"
+grep -Fq 'Accessible.name: strings.t("popup.editName")' "$ROOT/Settings.qml"
+grep -Fq 'Accessible.name: strings.t("settings.icon")' "$ROOT/Settings.qml"
+grep -Fq 'Accessible.name: strings.t("settings.selectProfile")' "$ROOT/Settings.qml"
+grep -Fq 'PanelToolTip {' "$ROOT/Settings.qml"
+grep -Fq 'activeFocusOnTab: true' "$ROOT/Settings.qml"
+grep -Fq 'tooltipText: text' "$ROOT/Settings.qml"
+BAR_TEXT_COUNT="$(grep -c 'Text {' "$ROOT/BarWidget.qml")"
+BAR_PLAIN_COUNT="$(grep -c 'textFormat: Text.PlainText' "$ROOT/BarWidget.qml")"
+test "$BAR_TEXT_COUNT" -eq "$BAR_PLAIN_COUNT"
+SETTINGS_TEXT_COUNT="$(grep -c 'Text {' "$ROOT/Settings.qml")"
+SETTINGS_PLAIN_COUNT="$(grep -c 'textFormat: Text.PlainText' "$ROOT/Settings.qml")"
+test "$SETTINGS_TEXT_COUNT" -eq "$SETTINGS_PLAIN_COUNT"
+grep -Fq 'Future 10' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 10. Accessibility (focus, keyboard navigation, screen reader)' "$ROOT/CHANGELOG.md"
+grep -Fq '### Accessibility' "$ROOT/README.md"
+grep -Fq 'Accessible.name' "$ROOT/README.md"
 
 echo "All tests passed."

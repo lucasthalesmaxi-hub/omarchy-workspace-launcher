@@ -68,6 +68,13 @@ Item {
   // Incremented by requestWizard() (panel/IPC) so the focused bar widget opens
   // its existing setup wizard in the bar popup.
   property int wizardRequestSerial: 0
+  // Daily reminder settings pushed by the bar widget (manifest settings).
+  property string reminderMode: "Off"
+  property int reminderAfterHour: 9
+  property int reminderRepeatMinutes: 60
+  property bool reminderConfigured: false
+  property bool reminderRunning: false
+  property string reminderLastError: ""
 
   readonly property int totalCount: root.items.length
   readonly property int openCount: root.countStatus("open")
@@ -244,6 +251,45 @@ Item {
     root.wizardRequestSerial += 1
   }
 
+  function configureReminder(options) {
+    if (!options || typeof options !== "object") return
+    var mode = String(options.mode || "Off")
+    if (["Off", "Once", "Repeat"].indexOf(mode) === -1) mode = "Off"
+    var hour = Number(options.afterHour)
+    if (!isFinite(hour) || Math.floor(hour) !== hour || hour < 0 || hour > 23) hour = 9
+    var repeat = Number(options.repeatMinutes)
+    if (!isFinite(repeat) || Math.floor(repeat) !== repeat || repeat < 5 || repeat > 720) repeat = 60
+    var changed = mode !== root.reminderMode || hour !== root.reminderAfterHour || repeat !== root.reminderRepeatMinutes
+    root.reminderMode = mode
+    root.reminderAfterHour = hour
+    root.reminderRepeatMinutes = repeat
+    root.reminderConfigured = true
+    if (changed && mode !== "Off") reminderCheckTimer.restart()
+  }
+
+  function runReminderCheck() {
+    if (root.reminderMode === "Off" || reminderProcess.running) return
+    var now = new Date()
+    if (now.getHours() < root.reminderAfterHour) return
+    var args = [
+      root.launcherScript,
+      "--reminder-check",
+      "--reminder-mode", root.reminderMode.toLowerCase(),
+      "--reminder-after-hour", String(root.reminderAfterHour),
+      "--reminder-repeat-minutes", String(root.reminderRepeatMinutes)
+    ]
+    for (var i = 0; i < root.statusArgs.length; i++) args.push(root.statusArgs[i])
+    root.reminderRunning = true
+    reminderProcess.command = args
+    reminderProcess.running = true
+  }
+
+  function silenceReminder() {
+    if (silenceProcess.running) return
+    silenceProcess.command = [root.launcherScript, "--reminder-silence"]
+    silenceProcess.running = true
+  }
+
   function summonPanel(payloadJson) {
     if (root.shell && typeof root.shell.summon === "function") {
       return root.shell.summon(root.pluginId, String(payloadJson || "{}")) === true
@@ -278,6 +324,8 @@ Item {
       else root.summonPanel("{}")
     }
     function refresh(): void { root.refresh() }
+    function silence(): void { root.silenceReminder() }
+    function remind(): void { root.runReminderCheck() }
   }
 
   FileView {
@@ -316,6 +364,32 @@ Item {
         }
       }
     }
+  }
+
+  Process {
+    id: reminderProcess
+    onExited: function(code) {
+      root.reminderRunning = false
+      root.reminderLastError = code === 0 ? "" : "reminder_failed"
+    }
+    onRunningChanged: {
+      if (!running && root.reminderRunning) {
+        root.reminderRunning = false
+      }
+    }
+  }
+
+  Process {
+    id: silenceProcess
+  }
+
+  Timer {
+    id: reminderCheckTimer
+    interval: 60000
+    repeat: true
+    running: root.reminderConfigured && root.reminderMode !== "Off"
+    triggeredOnStart: true
+    onTriggered: root.runReminderCheck()
   }
 
   Timer {

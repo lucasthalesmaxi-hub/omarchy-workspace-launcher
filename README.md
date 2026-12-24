@@ -28,6 +28,8 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Settings panel + shell/menu summon:** `Settings.qml` is a `kind: panel` surface summoned with `omarchy-shell shell summon ltm.workspace-launcher` (or `omarchy-shell ltm.workspace-launcher settings|show|toggle|hide|wizard|refresh`). It edits apps and profiles through `--update-app`/`--remove-app`, edits root fields (icon, notify, launch grace, keybind, default profile) through `--update-config`, and can open the existing guided setup wizard.
 - **Sanitized support report:** `bin/generate-hypr-rules --support-report [PATH]` bundles plugin version, environment (no hostname), tools, rules/`hyprland.lua` state, `--doctor --json`, sanitized config (home paths replaced with `~`, secret flags/URL credentials/keys redacted), sanitized `hyprctl clients -j`, `hyprctl version` and `hyprctl configerrors` into one shareable `.txt` or `.json` file (`--format txt|json`, `--json`).
 - **Named scenes and safe restore:** optional top-level `scenes` groups named app sets independent of profiles (`launch-setup --scene Dev`, comma-separated/repeated scenes, compose with `--profile Work`; popup scene chips; rules include scene apps). `--list-backups [--json]` lists timestamped config backups and `--restore-backup PATH|latest` validates and restores one safely, backing up the current config first.
+- **Daily setup reminder:** optional `reminder` setting (`Off`, `Once`, `Repeat`) reminds you with `notify-send` when today's setup has not been launched yet, after `reminderAfterHour` and (in Repeat mode) every `reminderRepeatMinutes`; `omarchy-shell ltm.workspace-launcher silence` or `launch-setup --reminder-silence` silences the rest of the day, and launching the setup or having configured apps open cancels the reminder automatically.
+- **Accessibility:** every popup and settings-panel control is keyboard reachable (Tab / Shift+Tab, Enter/Space to activate, arrows/search in the popup), has visible focus borders, localized tooltips and Qt Quick `Accessible.role` / `Accessible.name` / `Accessible.description` metadata for screen readers; all display text uses `Text.PlainText`.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
 - **In-popup app management:** edit any app's **name**, **workspace** and **window class**, remove an app (with confirmation), force-relaunch an app that is already open, refresh status on demand, and see warnings when an app's **executable is missing** or its **window class is not configured** — every change is saved through the same validation, backup and atomic-write path as the CLI.
 - **Localized (`i18n/`):** ships with English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`), following Omarchy's language live with English as fallback; `bin/launch-setup --lang en|pt|pt-BR|es` overrides notification language.
@@ -409,6 +411,9 @@ overrides the matching value from the JSON config. Fields left unset keep using
 | `apps` | string (JSON) | `""` | Advanced: a non-empty JSON array overriding the root `apps` list (profiles still take precedence). While active, inline edit/remove buttons are hidden because they edit the config file; use the popup/wizard or the JSON config to manage apps. |
 | `badge` | enum (`Count`, `Dot`, `Highlight`, `None`) | `Count` | Live indicator on the bar icon. `Count` shows `open/total` next to the icon (hidden on vertical bars), `Dot` draws an accent dot while apps are missing, `Highlight` colors the icon accent while apps are missing, `None` disables the badge. Alerts still use the urgent color when enabled. |
 | `alertHighlight` | boolean | `true` | Colors the icon in the urgent color when the config/status is broken, a configured executable is missing or the generated `~/.config/hypr/workspace-launcher.lua` file is absent while apps are configured. |
+| `reminder` | enum (`Off`, `Once`, `Repeat`) | `Off` | Daily setup reminder: `Once` notifies once per day after `reminderAfterHour` if the setup has not been launched today; `Repeat` repeats every `reminderRepeatMinutes` until launched or silenced. See [Daily setup reminders](#daily-setup-reminders). |
+| `reminderAfterHour` | integer (`0`–`23`) | `9` | Local hour after which the daily reminder may fire. |
+| `reminderRepeatMinutes` | integer (`5`–`720`) | `60` | In `Repeat` mode, minutes between reminders while today's setup is still not launched/silenced. |
 
 Scalar values are regular strings unless `--json` is passed; use `--json` for
 booleans, integers and the `apps` JSON array:
@@ -576,6 +581,79 @@ The panel reads `configPath` from the widget's `shell.json` entry when set
 values are also overridden by widget settings in `shell.json`. It never
 requires the bar widget to be present; the service IPC target
 (`ltm.workspace-launcher`) stays registered while the plugin is enabled.
+
+### Daily setup reminders
+
+The background service can remind you (through `notify-send`) when the setup
+of the day has not been launched yet. Enable and tune it with the widget
+settings:
+
+```bash
+# Remind once a day after 09:00 (default schedule)
+omarchy bar set ltm.workspace-launcher reminder Once
+omarchy bar set ltm.workspace-launcher reminderAfterHour 9 --json
+
+# Repeat every 60 minutes until launched or silenced
+omarchy bar set ltm.workspace-launcher reminder Repeat
+omarchy bar set ltm.workspace-launcher reminderRepeatMinutes 60 --json
+
+# Turn reminders off (default)
+omarchy bar set ltm.workspace-launcher reminder Off
+```
+
+How it works:
+
+- The shared `Service.qml` timer checks once a minute while a reminder mode is
+  enabled (and only after `reminderAfterHour`, in local time). It runs
+  `bin/launch-setup --reminder-check` with the resolved config/profile/setting
+  arguments, so the reminder follows the same config and profile as the widget.
+- A reminder is sent only when today's set of configured apps has **not**
+  already been launched today (checked against the persisted launch state
+  `$XDG_STATE_HOME/omarchy-workspace-launcher/launches.json`) and none of those
+  apps is currently open; if notifications are disabled (`notify: false` or the
+  `--no-notify` override), no reminder is sent.
+- Reminder state is persisted in
+  `$XDG_STATE_HOME/omarchy-workspace-launcher/reminder.json`
+  (`lastNotifiedDate`, `lastNotifiedAt`, `silencedDate`). `Once` sends at most
+  one per day; `Repeat` sends again after `reminderRepeatMinutes` while still
+  not launched/silenced.
+- Silence the remainder of the day without changing settings:
+
+  ```bash
+  omarchy-shell ltm.workspace-launcher silence
+  # or directly:
+  ~/.config/omarchy/plugins/ltm.workspace-launcher/bin/launch-setup --reminder-silence
+  ```
+
+  The settings panel also has a **Silence reminder today** button; the IPC
+  target also exposes `remind` to run a check immediately. Manual checks use
+  `launch-setup --reminder-check --reminder-mode once|repeat
+  --reminder-after-hour H --reminder-repeat-minutes N`.
+
+### Accessibility
+
+Keyboard, focus and screen-reader support are built into both the popup and
+the settings panel:
+
+- **Popup:** the filter field gets focus on open; `↑`/`↓` move the highlighted
+  app, `Enter` launches it, `1`–`9` quick-launch filtered apps, `/` focuses the
+  filter and `Esc` closes/cancels. `Tab`/`Shift+Tab` moves through the filter,
+  profile/scene chips, app rows, per-app action buttons (edit, force relaunch,
+  remove), Refresh/Settings/Launch and the wizard controls; focused controls
+  show an accent focus border and activate with `Enter` or `Space`. These
+  global popup shortcuts only intercept keys while the filter or the popup
+  itself owns focus, so `Enter` on a focused button activates that button.
+- **Settings panel:** all buttons, profile chips, app row actions and text
+  fields are in the Tab order, show focus styling and activate with
+  `Enter`/`Space`; `Esc` cancels an open edit/removal or closes the panel.
+- **Screen readers / accessibility metadata:** interactive items carry
+  `Accessible.role: Accessible.Button` (or native roles for text fields),
+  localized `Accessible.name` and `Accessible.description`; icon-only buttons
+  and chips have localized `tooltipText`/`PanelToolTip` tooltips; the bar icon
+  and count badge expose the live tooltip and status description.
+- Every displayed text in `BarWidget.qml` and `Settings.qml` uses
+  `Text.PlainText` (no rich-text/markup interpretation of config or window
+  data), validated by the test suite.
 
 ### Diagnostics (`--doctor` / `--validate`)
 

@@ -75,6 +75,7 @@ MESSAGES = {
         "failed": "Failed to launch: {apps}",
         "unknown": "Skipped (Hyprland unavailable): {apps}",
         "all_open": "Setup is already open ({apps}).",
+        "reminder_body": "Your setup hasn't been launched today yet.",
     },
     "pt": {
         "title": "Workspace Launcher",
@@ -88,6 +89,7 @@ MESSAGES = {
         "failed": "Falha ao iniciar: {apps}",
         "unknown": "Ignorados (Hyprland indisponível): {apps}",
         "all_open": "Setup já está aberto ({apps}).",
+        "reminder_body": "Seu setup ainda não foi aberto hoje.",
     },
     "es": {
         "title": "Workspace Launcher",
@@ -101,6 +103,7 @@ MESSAGES = {
         "failed": "Error al lanzar: {apps}",
         "unknown": "Omitidas (Hyprland no disponible): {apps}",
         "all_open": "La configuración ya está abierta ({apps}).",
+        "reminder_body": "Tu configuración aún no se ha iniciado hoy.",
     },
 }
 
@@ -655,6 +658,10 @@ def state_file() -> Path:
     return state_root() / "launches.json"
 
 
+def reminder_state_file() -> Path:
+    return state_root() / "reminder.json"
+
+
 def active_profile_file() -> Path:
     return state_root() / "active-profile"
 
@@ -667,6 +674,168 @@ def read_active_profile() -> str:
         return path.read_text(encoding="utf-8").strip()
     except OSError:
         return ""
+
+
+def local_day_key(now: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(now))
+
+
+def load_reminder_state() -> dict:
+    path = reminder_state_file()
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_STATE_BYTES:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    state: dict = {}
+    for key in ("silencedDate", "lastNotifiedDate"):
+        value = data.get(key)
+        if isinstance(value, str) and 0 < len(value) <= 32:
+            state[key] = value
+    stamp = data.get("lastNotifiedAt")
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+        number = float(stamp)
+        if math.isfinite(number):
+            state["lastNotifiedAt"] = number
+    return state
+
+
+def save_reminder_state(state: dict) -> None:
+    path = reminder_state_file()
+    tmp_path: Path | None = None
+    fd = -1
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix="reminder.", suffix=".tmp", dir=str(path.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                fd = -1
+                json.dump(state, handle, indent=2, sort_keys=True)
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def load_launch_history(path: Path, now: float) -> dict[str, float]:
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_STATE_BYTES:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    launches: dict[str, float] = {}
+    for key, timestamp in list(data.items())[:MAX_STATE_ENTRIES]:
+        if not isinstance(key, str) or not key or len(key) > 2048:
+            continue
+        if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+            continue
+        stamp = float(timestamp)
+        if not math.isfinite(stamp) or stamp > now + 60:
+            continue
+        launches[key] = stamp
+    return launches
+
+
+def reminder_already_launched(apps: list[dict], now: float, day_start: float) -> bool:
+    app_keys = {app_key(app) for app in apps}
+    history = load_launch_history(state_file(), now)
+    for key, stamp in history.items():
+        if key in app_keys and stamp >= day_start:
+            return True
+    open_clients = get_open_clients()
+    for app in apps:
+        if has_matching_window(app, open_clients):
+            return True
+        if not has_window_selector(app) and app.get("process") and is_process_running(app["process"]):
+            return True
+    return False
+
+
+def run_reminder_check(args, config_path: Path, apps_override: list[dict] | None, msg: dict) -> int:
+    mode = str(args.reminder_mode or "off").lower()
+    if mode not in ("once", "repeat"):
+        return 0
+    hour = args.reminder_after_hour
+    repeat_minutes = args.reminder_repeat_minutes
+    if not isinstance(hour, int) or hour < 0 or hour > 23:
+        return 0
+    if not isinstance(repeat_minutes, int) or repeat_minutes < 5 or repeat_minutes > 720:
+        return 0
+    try:
+        notify_enabled, launch_grace, root_apps, profiles, default_profile, scenes = load_config(config_path)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return 0
+    if args.notify_override is not None:
+        notify_enabled = args.notify_override
+    if not notify_enabled:
+        return 0
+    if apps_override is not None:
+        root_apps = apps_override
+    if profiles:
+        if args.profile is not None:
+            selected = next((p for p in profiles if p["name"] == args.profile), None)
+            if selected is None:
+                return 0
+        else:
+            active_name = read_active_profile()
+            selected = next((p for p in profiles if p["name"] == active_name), None)
+            if selected is None and default_profile:
+                selected = next((p for p in profiles if p["name"] == default_profile), None)
+            if selected is None:
+                selected = profiles[0]
+        apps = selected["apps"]
+    else:
+        if args.profile is not None:
+            return 0
+        apps = root_apps
+    if not apps:
+        return 0
+    now = time.time()
+    local = time.localtime(now)
+    if local.tm_hour < hour:
+        return 0
+    day = local_day_key(now)
+    day_start = time.mktime((local.tm_year, local.tm_mon, local.tm_mday, 0, 0, 0, 0, 0, -1))
+    state = load_reminder_state()
+    if state.get("silencedDate") == day:
+        return 0
+    if reminder_already_launched(apps, now, day_start):
+        return 0
+    last_date = state.get("lastNotifiedDate")
+    last_at = state.get("lastNotifiedAt")
+    should_notify = False
+    if last_date != day:
+        should_notify = True
+    elif mode == "repeat":
+        if not isinstance(last_at, (int, float)) or now - float(last_at) >= repeat_minutes * 60:
+            should_notify = True
+    if not should_notify:
+        return 0
+    notify(msg["title"], msg["reminder_body"], True, "normal")
+    state["lastNotifiedDate"] = day
+    state["lastNotifiedAt"] = now
+    save_reminder_state(state)
+    return 0
 
 
 def app_key(app: dict) -> str:
@@ -999,6 +1168,11 @@ def main() -> int:
     parser.add_argument("--launch-grace", type=parse_cli_launch_grace, default=None, metavar="SECONDS", help="Override the config's launchGraceSeconds for this run")
     parser.add_argument("--bind", type=parse_cli_bind, default=None, metavar="KEYBIND", help="Override the root keybind when auto-syncing rules (empty string disables it)")
     parser.add_argument("--apps-json", default=None, metavar="JSON", help="Override the root apps list with a JSON array of app entries")
+    parser.add_argument("--reminder-check", action="store_true", help="Run the daily setup reminder check (used by the background service): notify once/repeat when setup was not launched today")
+    parser.add_argument("--reminder-mode", choices=["off", "once", "repeat"], default="off", help="With --reminder-check: reminder schedule mode")
+    parser.add_argument("--reminder-after-hour", type=int, default=9, help="With --reminder-check: local hour (0-23) after which reminders may fire")
+    parser.add_argument("--reminder-repeat-minutes", type=int, default=60, help="With --reminder-check repeat mode: minutes between reminders (5-720)")
+    parser.add_argument("--reminder-silence", action="store_true", help="Silence today's setup reminder (records today's date in reminder.json)")
     parser.add_argument("--enforce-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--worker-class", default="", help=argparse.SUPPRESS)
     parser.add_argument("--worker-class-aliases", default="[]", help=argparse.SUPPRESS)
@@ -1046,6 +1220,17 @@ def main() -> int:
                     "normal",
                 )
             return 1
+
+    if args.reminder_silence:
+        try:
+            state = load_reminder_state()
+            state["silencedDate"] = local_day_key(time.time())
+            save_reminder_state(state)
+        except OSError:
+            pass
+        return 0
+    if args.reminder_check:
+        return run_reminder_check(args, config_path, apps_override, msg)
 
     lock_fh = None
     if not args.dry_run and not args.status:

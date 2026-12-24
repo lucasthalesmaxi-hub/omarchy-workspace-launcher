@@ -13,6 +13,58 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+- **Future 8 — Daily setup reminders and scheduling**
+  - New manifest widget settings `reminder` (`enum`: `Off`, `Once`, `Repeat`;
+    default `Off`), `reminderAfterHour` (`integer` 0–23; default `9`) and
+    `reminderRepeatMinutes` (`integer` 5–720; default `60`), with
+    defaults/schema entries and README documentation.
+  - `barWidget` parses the settings and pushes them to `Service.qml` via
+    `configureReminder()`; the service runs a one-minute timer while a reminder
+    mode is enabled and after `reminderAfterHour`, invoking
+    `bin/launch-setup --reminder-check` with the same config/profile/override
+    arguments as status refreshes.
+  - `bin/launch-setup` gains `--reminder-check` (with `--reminder-mode`,
+    `--reminder-after-hour`, `--reminder-repeat-minutes`) and
+    `--reminder-silence`. The check uses persisted launch history
+    (`launches.json`), currently open windows/processes and
+    `$XDG_STATE_HOME/omarchy-workspace-launcher/reminder.json`
+    (`lastNotifiedDate`, `lastNotifiedAt`, `silencedDate`) to notify once or
+    repeat via `notify-send` only when today's setup was not launched/open and
+    notifications are enabled; reminder body localized in `en`, `pt-BR`, `es`.
+  - Service IPC adds `silence` (calls `--reminder-silence`) and `remind` (runs a
+    manual check); the settings panel adds a **Silence reminder today** button
+    (`service.silenceReminder()`), with new i18n keys in all three catalogs.
+  - Block 36 of `tests/test-scripts.sh` covers manifest/widget/service hooks,
+    Once/Repeat behavior, repeat interval expiry, silence state, open app and
+    today's launch suppression, `notify: false`, localized body, after-hour
+    gating and documentation markers.
+- **Future 10 — Accessibility (focus, keyboard navigation, screen reader)**
+  - `BarWidget.qml` popup: profile and scene chips, app rows, wizard app rows,
+    empty-config buttons, Refresh/Settings/Launch, edit/remove/wizard buttons
+    and per-app/wizard action buttons are now in the Tab focus chain
+    (`activeFocusOnTab`, `focusable: true`) with visible accent focus borders,
+    `Enter`/`Space` activation, localized `Accessible.role: Accessible.Button`,
+    `Accessible.name` and `Accessible.description`; text fields have localized
+    `Accessible.name`; chips and action buttons expose localized
+    `PanelToolTip`/`tooltipText` tooltips.
+  - Popup's global key handler only intercepts arrows/Enter/1–9/`/` while the
+    search field or popup key catcher has focus, so `Enter`/`Space` on a
+    tab-focused button activates that button; Tab/Shift+Tab traverse the
+    popup controls, while `Esc` remains global.
+  - `Settings.qml`: all buttons expose `Accessible.role: Accessible.Button`,
+    `Accessible.name` and `tooltipText`; text fields have localized
+    `Accessible.name`; profile chips are focusable/activatable with tooltips
+    and accessible names; app row edit/remove `PanelActionButton`s are
+    focusable with accessible names/descriptions.
+  - Bar icon and count badge expose accessible names/descriptions matching
+    their live tooltips; wizard reorder/workspace buttons have localized
+    tooltips and accessible names (`wizard.moveUp`, `wizard.moveDown`,
+    `wizard.workspaceDecrease`, `wizard.workspaceIncrease`,
+    `popup.profileTooltip`, `popup.sceneTooltip`, `settings.selectProfile`).
+  - README documents keyboard/focus/tooltip/accessibility behavior and block
+    37 of `tests/test-scripts.sh` verifies hooks, i18n keys, PlainText parity
+    and documentation markers.
+
 ### Changed
 
 ### Fixed
@@ -505,9 +557,9 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - [x] 5. Shell/menu integration and full settings window
 - [x] 6. One-command support report (`--support-report`)
 - [x] 7. Named scenes/presets and safe restore
-- [ ] 8. Reminders/scheduling
+- [x] 8. Reminders/scheduling
 - [ ] 9. Extra bar gestures/interactions
-- [ ] 10. Accessibility (focus, keyboard navigation, screen reader)
+- [x] 10. Accessibility (focus, keyboard navigation, screen reader)
 
 ## [1.0.0] - 2026-12-23
 

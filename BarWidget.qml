@@ -111,6 +111,32 @@ BarWidget {
     return true
   }
   readonly property string rulesPath: root.configHome + "/hypr/workspace-launcher.lua"
+  readonly property string reminderMode: {
+    var raw = root.setting("reminder", "Off")
+    if (typeof raw !== "string") return "Off"
+    var clean = raw.trim().toLowerCase()
+    if (clean === "once") return "Once"
+    if (clean === "repeat") return "Repeat"
+    return "Off"
+  }
+  readonly property int reminderAfterHour: {
+    var raw = root.setting("reminderAfterHour", 9)
+    if (typeof raw !== "number" || !isFinite(raw) || Math.floor(raw) !== raw || raw < 0 || raw > 23) return 9
+    return raw
+  }
+  readonly property int reminderRepeatMinutes: {
+    var raw = root.setting("reminderRepeatMinutes", 60)
+    if (typeof raw !== "number" || !isFinite(raw) || Math.floor(raw) !== raw || raw < 5 || raw > 720) return 60
+    return raw
+  }
+  readonly property var reminderConfig: ({
+    mode: root.reminderMode,
+    afterHour: root.reminderAfterHour,
+    repeatMinutes: root.reminderRepeatMinutes
+  })
+  onReminderConfigChanged: {
+    if (root.svc && typeof root.svc.configureReminder === "function") root.svc.configureReminder(root.reminderConfig)
+  }
 
   property var rootApps: []
   property var profiles: []
@@ -671,6 +697,7 @@ BarWidget {
     if (root.svc) {
       root.lastWizardRequest = Number(root.svc.wizardRequestSerial) || 0
       root.pushServiceConfig()
+      if (typeof root.svc.configureReminder === "function") root.svc.configureReminder(root.reminderConfig)
       if (typeof root.svc.refreshIfStale === "function") root.svc.refreshIfStale(1500)
     } else {
       root.statusRefreshing = false
@@ -716,6 +743,11 @@ BarWidget {
     if (!root.bar) return
     root.bar.run(root.launcherCommand(["--app", String(name || "")]))
     statusRefreshTimer.restart()
+  }
+
+  function launchFromPopup() {
+    root.popupOpen = false
+    root.launchSetup(true)
   }
 
   function relaunchApp(name) {
@@ -1623,6 +1655,9 @@ BarWidget {
     active: root.popupOpen || root.alertActive || root.badgeHighlightActive
     activeColor: (root.alertActive || root.popupOpen) ? root.urgentColor : Commons.Color.accent
     tooltipText: root.computedTooltip
+    Accessible.role: Accessible.Button
+    Accessible.name: strings.t("popup.title")
+    Accessible.description: root.computedTooltip
 
     x: 0
     y: root.vertical
@@ -1654,6 +1689,9 @@ BarWidget {
     active: root.badgeIncomplete || root.alertActive
     activeColor: root.alertActive ? root.urgentColor : Commons.Color.accent
     tooltipText: root.computedTooltip
+    Accessible.role: Accessible.Button
+    Accessible.name: strings.t("tooltip.liveCount").arg(Commons.I18n.formatNumber(root.badgeOpen)).arg(Commons.I18n.formatNumber(root.badgeTotal))
+    Accessible.description: root.computedTooltip
     onPressed: function(mouseButton) {
       root.handleBarPress(mouseButton)
     }
@@ -1701,6 +1739,9 @@ BarWidget {
           return
         }
         if (root.wizardOpen || root.editingAppIndex > 0 || root.removeConfirmIndex > 0 || root.mutationSaving) return
+        var searchFocused = popupSearchField && popupSearchField.activeFocus
+        var keysFocused = popupKeys.activeFocus
+        if (!searchFocused && !keysFocused) return
         if (event.key === Qt.Key_Down) {
           root.movePopupSelection(1)
           event.accepted = true
@@ -1786,6 +1827,18 @@ BarWidget {
               id: profileChip
               required property var modelData
               readonly property bool isActive: profileChip.modelData.name === root.activeProfileName
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("popup.profileTooltip").arg(profileChip.modelData.name)
+              Accessible.description: strings.t("popup.profileTooltip").arg(profileChip.modelData.name)
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  root.selectProfile(profileChip.modelData.name)
+                  event.accepted = true
+                }
+              }
               width: profileChipText.implicitWidth + Style.space(14)
               height: Style.space(24)
               radius: Style.space(5)
@@ -1815,7 +1868,13 @@ BarWidget {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onPressed: profileChip.forceActiveFocus()
                 onClicked: root.selectProfile(profileChip.modelData.name)
+              }
+
+              PanelToolTip {
+                visible: profileChipArea.containsMouse
+                text: strings.t("popup.profileTooltip").arg(profileChip.modelData.name)
               }
             }
           }
@@ -1846,6 +1905,18 @@ BarWidget {
               required property var modelData
               readonly property string label: (sceneChip.modelData.icon !== ""
                 ? sceneChip.modelData.icon + " " : "") + sceneChip.modelData.name
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("popup.sceneTooltip").arg(sceneChip.modelData.name)
+              Accessible.description: strings.t("popup.sceneTooltip").arg(sceneChip.modelData.name)
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  root.launchScene(sceneChip.modelData.name)
+                  event.accepted = true
+                }
+              }
               width: sceneChipText.implicitWidth + Style.space(14)
               height: Style.space(24)
               radius: Style.space(5)
@@ -1869,7 +1940,13 @@ BarWidget {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
+                onPressed: sceneChip.forceActiveFocus()
                 onClicked: root.launchScene(sceneChip.modelData.name)
+              }
+
+              PanelToolTip {
+                visible: sceneChipArea.containsMouse
+                text: strings.t("popup.sceneTooltip").arg(sceneChip.modelData.name)
               }
             }
           }
@@ -1880,6 +1957,7 @@ BarWidget {
           visible: root.parsedApps.length > 0 && root.editingAppIndex === 0 && root.removeConfirmIndex === 0
           width: parent.width
           enabled: !root.mutationSaving && !root.wizardOpen
+          Accessible.name: strings.t("popup.searchPlaceholder")
           placeholderText: strings.t("popup.searchPlaceholder")
           text: root.popupQuery
           foreground: Commons.Color.popups.text
@@ -1958,6 +2036,7 @@ BarWidget {
             id: editNameField
             width: parent.width
             enabled: !root.mutationSaving
+            Accessible.name: strings.t("popup.editName")
             placeholderText: strings.t("popup.editName")
             text: root.editAppName
             foreground: Commons.Color.popups.text
@@ -1974,6 +2053,7 @@ BarWidget {
             id: editWorkspaceField
             width: parent.width
             enabled: !root.mutationSaving
+            Accessible.name: strings.t("popup.editWorkspace")
             placeholderText: strings.t("popup.editWorkspace")
             text: root.editAppWorkspace
             foreground: Commons.Color.popups.text
@@ -1990,6 +2070,7 @@ BarWidget {
             id: editClassField
             width: parent.width
             enabled: !root.mutationSaving
+            Accessible.name: strings.t("popup.editClass")
             placeholderText: strings.t("popup.editClass")
             text: root.editAppClass
             foreground: Commons.Color.popups.text
@@ -2018,6 +2099,18 @@ BarWidget {
             spacing: Style.space(6)
 
             Rectangle {
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("popup.cancel")
+              Accessible.description: strings.t("popup.cancel")
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  root.closeEditApp()
+                  event.accepted = true
+                }
+              }
               width: (parent.width - parent.spacing) / 2
               height: Style.space(28)
               radius: Style.space(5)
@@ -2046,6 +2139,18 @@ BarWidget {
             }
 
             Rectangle {
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("popup.save")
+              Accessible.description: strings.t("popup.save")
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  root.startUpdateApp()
+                  event.accepted = true
+                }
+              }
               width: (parent.width - parent.spacing) / 2
               height: Style.space(28)
               radius: Style.space(5)
@@ -2107,6 +2212,18 @@ BarWidget {
             spacing: Style.space(6)
 
             Rectangle {
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("popup.cancel")
+              Accessible.description: strings.t("popup.cancel")
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  root.cancelRemoveApp()
+                  event.accepted = true
+                }
+              }
               width: (parent.width - parent.spacing) / 2
               height: Style.space(28)
               radius: Style.space(5)
@@ -2135,6 +2252,18 @@ BarWidget {
             }
 
             Rectangle {
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("popup.removeConfirmAction")
+              Accessible.description: strings.t("popup.removeConfirmAction")
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  root.confirmRemoveApp()
+                  event.accepted = true
+                }
+              }
               width: (parent.width - parent.spacing) / 2
               height: Style.space(28)
               radius: Style.space(5)
@@ -2184,6 +2313,19 @@ BarWidget {
             required property var modelData
             required property int index
             readonly property bool selected: appRow.index === root.popupSelectedIndex
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: appRow.modelData.name
+            Accessible.description: root.statusLabel(root.statusFor(appRow.modelData.name))
+            border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+            border.color: Commons.Color.accent
+            Keys.onPressed: function(event) {
+              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                root.popupSelectedIndex = appRow.index
+                root.launchApp(appRow.modelData.name)
+                event.accepted = true
+              }
+            }
             width: normalContent.width
             height: appRowColumn.implicitHeight + Style.space(8)
             radius: Style.space(5)
@@ -2278,10 +2420,14 @@ BarWidget {
                     visible: !root.appsOverrideActive
                     iconText: "✎"
                     size: Style.space(22)
-                    focusable: false
+                    focusable: true
+                    activeFocusOnTab: visible
                     foreground: Commons.Color.popups.text
                     hoverColor: Commons.Color.accent
                     tooltipText: strings.t("popup.action.edit")
+                    Accessible.role: Accessible.Button
+                    Accessible.name: strings.t("popup.action.edit")
+                    Accessible.description: strings.t("popup.action.edit")
                     onClicked: root.openEditApp(appRow.modelData.index)
                   }
 
@@ -2289,10 +2435,14 @@ BarWidget {
                     visible: root.statusFor(appRow.modelData.name) === "open"
                     iconText: "↻"
                     size: Style.space(22)
-                    focusable: false
+                    focusable: true
+                    activeFocusOnTab: visible
                     foreground: Commons.Color.popups.text
                     hoverColor: Commons.Color.accent
                     tooltipText: strings.t("popup.action.relaunch")
+                    Accessible.role: Accessible.Button
+                    Accessible.name: strings.t("popup.action.relaunch")
+                    Accessible.description: strings.t("popup.action.relaunch")
                     onClicked: root.relaunchApp(appRow.modelData.name)
                   }
 
@@ -2300,10 +2450,14 @@ BarWidget {
                     visible: !root.appsOverrideActive
                     iconText: "✕"
                     size: Style.space(22)
-                    focusable: false
+                    focusable: true
+                    activeFocusOnTab: visible
                     foreground: Commons.Color.popups.text
                     hoverColor: Commons.Color.urgent
                     tooltipText: strings.t("popup.action.remove")
+                    Accessible.role: Accessible.Button
+                    Accessible.name: strings.t("popup.action.remove")
+                    Accessible.description: strings.t("popup.action.remove")
                     onClicked: root.requestRemoveApp(appRow.modelData.index)
                   }
                 }
@@ -2325,6 +2479,18 @@ BarWidget {
 
         Rectangle {
           visible: root.parsedApps.length === 0
+          activeFocusOnTab: visible
+          Accessible.role: Accessible.Button
+          Accessible.name: strings.t("popup.createConfig")
+          Accessible.description: strings.t("popup.createConfig")
+          border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+          border.color: Commons.Color.accent
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+              root.createDefaultConfig()
+              event.accepted = true
+            }
+          }
           width: parent.width
           height: Style.space(30)
           radius: Style.space(6)
@@ -2355,6 +2521,18 @@ BarWidget {
 
         Rectangle {
           visible: root.parsedApps.length === 0
+          activeFocusOnTab: visible
+          Accessible.role: Accessible.Button
+          Accessible.name: strings.t("popup.initConfig")
+          Accessible.description: strings.t("popup.initConfig")
+          border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+          border.color: Commons.Color.accent
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+              root.createDiscoveredConfig()
+              event.accepted = true
+            }
+          }
           width: parent.width
           height: Style.space(30)
           radius: Style.space(6)
@@ -2385,6 +2563,18 @@ BarWidget {
 
         Rectangle {
           visible: root.parsedApps.length === 0
+          activeFocusOnTab: visible
+          Accessible.role: Accessible.Button
+          Accessible.name: strings.t("popup.wizard")
+          Accessible.description: strings.t("popup.wizard")
+          border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+          border.color: Commons.Color.accent
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+              root.openWizard()
+              event.accepted = true
+            }
+          }
           width: parent.width
           height: Style.space(30)
           radius: Style.space(6)
@@ -2421,6 +2611,20 @@ BarWidget {
           Rectangle {
             width: (parent.width - parent.spacing * 2) / 3
             height: Style.space(30)
+            opacity: refreshArea.enabled ? 1 : 0.45
+            activeFocusOnTab: refreshArea.enabled
+            Accessible.role: Accessible.Button
+            Accessible.name: strings.t("popup.refresh")
+            Accessible.description: strings.t("popup.refresh")
+            border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+            border.color: Commons.Color.accent
+            Keys.onPressed: function(event) {
+              if (!refreshArea.enabled) return
+              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                root.refreshStatusManual()
+                event.accepted = true
+              }
+            }
             radius: Style.space(6)
             color: refreshArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
 
@@ -2457,6 +2661,20 @@ BarWidget {
           Rectangle {
             width: (parent.width - parent.spacing * 2) / 3
             height: Style.space(30)
+            opacity: settingsArea.enabled ? 1 : 0.45
+            activeFocusOnTab: settingsArea.enabled
+            Accessible.role: Accessible.Button
+            Accessible.name: strings.t("popup.settings")
+            Accessible.description: strings.t("popup.settings")
+            border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+            border.color: Commons.Color.accent
+            Keys.onPressed: function(event) {
+              if (!settingsArea.enabled) return
+              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                root.openSettingsPanel()
+                event.accepted = true
+              }
+            }
             radius: Style.space(6)
             color: settingsArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
 
@@ -2492,6 +2710,20 @@ BarWidget {
           Rectangle {
             width: (parent.width - parent.spacing * 2) / 3
             height: Style.space(30)
+            opacity: launchArea.enabled ? 1 : 0.45
+            activeFocusOnTab: launchArea.enabled
+            Accessible.role: Accessible.Button
+            Accessible.name: strings.t("popup.launch")
+            Accessible.description: strings.t("popup.launch")
+            border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+            border.color: Commons.Color.accent
+            Keys.onPressed: function(event) {
+              if (!launchArea.enabled) return
+              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                root.launchFromPopup()
+                event.accepted = true
+              }
+            }
             radius: Style.space(6)
             color: launchArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
 
@@ -2567,6 +2799,7 @@ BarWidget {
             visible: !root.wizardDiscovering && root.wizardCatalog.length > 0
             width: parent.width
             enabled: !root.wizardSaving
+            Accessible.name: strings.t("wizard.searchPlaceholder")
             placeholderText: strings.t("wizard.searchPlaceholder")
             text: root.wizardQuery
             Keys.onEscapePressed: function(event) {
@@ -2638,6 +2871,18 @@ BarWidget {
                   id: wizardAppRow
                   required property var modelData
                   readonly property bool selected: root.wizardSelectedEntry(wizardAppRow.modelData.desktopId) !== null
+                  activeFocusOnTab: !root.wizardSaving
+                  Accessible.role: Accessible.Button
+                  Accessible.name: wizardAppRow.modelData.name
+                  Accessible.description: wizardAppRow.selected ? "selected" : ""
+                  border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+                  border.color: Commons.Color.accent
+                  Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                      root.wizardToggleApp(wizardAppRow.modelData.desktopId)
+                      event.accepted = true
+                    }
+                  }
                   width: wizardAppColumn.width
                   height: Style.space(30)
                   radius: Style.space(4)
@@ -2722,6 +2967,19 @@ BarWidget {
             height: Style.space(28)
 
             Rectangle {
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("wizard.cancel")
+              Accessible.description: strings.t("wizard.cancel")
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  if (!enabled) return
+                  root.closeWizard()
+                  event.accepted = true
+                }
+              }
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
               width: wizardCancelText.implicitWidth + Style.space(16)
@@ -2755,6 +3013,19 @@ BarWidget {
             }
 
             Rectangle {
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("wizard.retry")
+              Accessible.description: strings.t("wizard.retry")
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  if (!enabled) return
+                  root.startWizardDiscovery()
+                  event.accepted = true
+                }
+              }
               visible: root.wizardError !== "" && root.wizardCatalog.length === 0 && !root.wizardDiscovering
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
@@ -2790,6 +3061,19 @@ BarWidget {
             }
 
             Rectangle {
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("wizard.next")
+              Accessible.description: strings.t("wizard.next")
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  if (!enabled) return
+                  root.wizardGoOrder()
+                  event.accepted = true
+                }
+              }
               visible: !(root.wizardError !== "" && root.wizardCatalog.length === 0 && !root.wizardDiscovering)
               enabled: root.wizardSelection.length > 0 && !root.wizardDiscovering && !root.wizardSaving
               opacity: enabled ? 1 : 0.45
@@ -2885,7 +3169,11 @@ BarWidget {
                     PanelActionButton {
                       iconText: "↑"
                       size: Style.space(22)
-                      focusable: false
+                      focusable: true
+                      tooltipText: strings.t("wizard.moveUp")
+                      Accessible.role: Accessible.Button
+                      Accessible.name: strings.t("wizard.moveUp")
+                      Accessible.description: strings.t("wizard.moveUp")
                       enabled: wizardSelectedRow.index > 0
                       foreground: Commons.Color.popups.text
                       hoverColor: Commons.Color.accent
@@ -2895,7 +3183,11 @@ BarWidget {
                     PanelActionButton {
                       iconText: "↓"
                       size: Style.space(22)
-                      focusable: false
+                      focusable: true
+                      tooltipText: strings.t("wizard.moveDown")
+                      Accessible.role: Accessible.Button
+                      Accessible.name: strings.t("wizard.moveDown")
+                      Accessible.description: strings.t("wizard.moveDown")
                       enabled: wizardSelectedRow.index < root.wizardSelection.length - 1
                       foreground: Commons.Color.popups.text
                       hoverColor: Commons.Color.accent
@@ -2917,7 +3209,11 @@ BarWidget {
                     PanelActionButton {
                       iconText: "-"
                       size: Style.space(22)
-                      focusable: false
+                      focusable: true
+                      tooltipText: strings.t("wizard.workspaceDecrease")
+                      Accessible.role: Accessible.Button
+                      Accessible.name: strings.t("wizard.workspaceDecrease")
+                      Accessible.description: strings.t("wizard.workspaceDecrease")
                       foreground: Commons.Color.popups.text
                       hoverColor: Commons.Color.accent
                       onClicked: root.wizardAdjustWorkspace(wizardSelectedRow.modelData.desktopId, -1)
@@ -2938,7 +3234,11 @@ BarWidget {
                     PanelActionButton {
                       iconText: "+"
                       size: Style.space(22)
-                      focusable: false
+                      focusable: true
+                      tooltipText: strings.t("wizard.workspaceIncrease")
+                      Accessible.role: Accessible.Button
+                      Accessible.name: strings.t("wizard.workspaceIncrease")
+                      Accessible.description: strings.t("wizard.workspaceIncrease")
                       foreground: Commons.Color.popups.text
                       hoverColor: Commons.Color.accent
                       onClicked: root.wizardAdjustWorkspace(wizardSelectedRow.modelData.desktopId, 1)
@@ -2954,6 +3254,19 @@ BarWidget {
             height: Style.space(28)
 
             Rectangle {
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("wizard.back")
+              Accessible.description: strings.t("wizard.back")
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  if (!enabled) return
+                  root.wizardBackToSelect()
+                  event.accepted = true
+                }
+              }
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
               width: wizardBackText.implicitWidth + Style.space(16)
@@ -2987,6 +3300,19 @@ BarWidget {
             }
 
             Rectangle {
+              activeFocusOnTab: true
+              Accessible.role: Accessible.Button
+              Accessible.name: strings.t("wizard.save")
+              Accessible.description: strings.t("wizard.save")
+              border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+              border.color: Commons.Color.accent
+              Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                  if (!enabled) return
+                  root.startWizardSave()
+                  event.accepted = true
+                }
+              }
               enabled: root.wizardSelection.length > 0 && !root.wizardSaving
               opacity: enabled ? 1 : 0.45
               anchors.right: parent.right
