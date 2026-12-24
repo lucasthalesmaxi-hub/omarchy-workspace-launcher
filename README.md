@@ -8,7 +8,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 
 - **No hardcoded apps:** configure everything in `~/.config/omarchy/workspace-launcher.json`.
 - **Idempotent & detached:** skips apps whose window is already open, skips apps launched by the plugin during a short startup grace period, and starts missing ones via `uwsm-app --` with a detached session so they survive shell exit.
-- **Tray-aware:** when an app has a `class`, that window class is authoritative; a running process without a visible window (e.g. Steam minimized to tray) is asked to reopen its window instead of being skipped.
+- **Tray-aware:** when an app has a window selector (for example `class`, `classAliases`, `initialClass`, `matchTitle`, or `titleAliases`), that selector is authoritative; a running process without a visible window (e.g. Steam minimized to tray) is asked to reopen its window instead of being skipped.
 - **No shell injection:** `command` entries are argv arrays executed directly without a shell; tooltip markup is neutralized and all popup text uses `Text.PlainText`.
 - **Multiple setup profiles:** configure optional `profiles` in the same JSON and switch the active profile from the popup, with middle-click or scroll on the bar icon. The chosen profile is persisted and the generated Lua rules cover every profile at once.
 - **Delayed window matching:** per-app `matchTitle` (exact Hyprland window title), `classAliases`, `initialClass` and `titleAliases` make the same JSON work across X11/Wayland, Flatpak/Snap, Electron and different app versions; optional post-launch `enforceWorkspace` fallback moves windows that appear late or change class/title after mapping.
@@ -25,6 +25,13 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 ```bash
 omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher.git --enable
 ```
+
+## Requirements
+
+- Omarchy 4.5 / 4.6+ with the Quickshell bar.
+- Python 3 (used by `bin/launch-setup` and `bin/generate-hypr-rules`).
+- `hyprctl` for open-window detection and workspace enforcement.
+- Optional: `uwsm-app` (direct detached launch fallback when missing), `notify-send` (notifications are skipped when missing), and `luac` (used to validate generated Lua rules). `--doctor` reports which tools are available.
 
 ## Configure
 
@@ -101,7 +108,7 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    - `workspace`: positive workspace number (`>= 1`) or string (`silent` is appended automatically in generated rules). Non-positive numbers and empty values are ignored.
    - `matchTitle` *(optional, up to 120 chars)*: exact Hyprland window title to match. When combined with a class selector, both must match; when used without a class selector, the title alone identifies the app window. The generated Lua rule uses both `class` and `title` patterns.
    - `titleAliases` *(optional, up to 32 strings, each up to 120 chars)*: alternative exact window titles accepted together with `matchTitle` during detection and combined into the generated Lua title regex. Works standalone when no class selector is configured.
-   - `enforceWorkspace` *(optional, default `false`)*: after launching this app, start a detached background watcher for up to `enforceTimeoutSeconds` (default `12`, clamped to `1`–`30`) and move any newly appearing matching window that opens on another workspace to the configured workspace with `hyprctl dispatch movetoworkspacesilent`.
+   - `enforceWorkspace` *(optional, default `false`)*: after launching this app, start a detached background watcher for up to `enforceTimeoutSeconds` (default `12`, clamped to `1`–`30`) and move a newly appearing matching window that opens on another workspace to the configured workspace with `hyprctl dispatch movetoworkspacesilent`.
    - `launchGraceSeconds` *(optional, default `20`)*: after the plugin launches an app, repeated clicks within this many seconds skip it (`already_launching`) so slow-starting apps are not launched twice. Set `0` to disable.
    - `keybind` *(optional, root-level, up to 64 chars)*: Hyprland key combination such as `"SUPER + SHIFT + W"` (no quotes, newlines or control characters inside the value). When set, generated `workspace-launcher.lua` includes `o.bind(...)` running this plugin's `bin/launch-setup` at its absolute path, with `--config <path>` appended when a custom config path is used. Override the JSON value for one generation with `--bind "SUPER + SHIFT + ALT + W"`.
    - `notify`: set to `false` to silence launch/error notifications. If the config file is missing or unparseable, error notifications still fall back to enabled.
@@ -124,7 +131,7 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
    }
    ```
 
-   In open-window detection, `class` matches if any configured class selector matches the window's `class` or `initialClass`, and `matchTitle` matches if any configured title selector matches the window's `title`; when both a class and a title selector are configured, both must match. The generated Lua rule combines all class selectors into one anchored `class` regex and all title selectors into one anchored `title` regex, so a single `o.window(...)` entry still covers the app and remains deduplicated across profiles.
+   In open-window detection, class selectors match if any configured class selector (`class`, `classAliases`, or `initialClass`) equals the window's `class` or `initialClass`, and title selectors match if any configured title selector (`matchTitle` or `titleAliases`) equals the window's `title`; when both a class and a title selector are configured, both must match. The generated Lua rule combines all class selectors into one anchored `class` regex and all title selectors into one anchored `title` regex, so a single `o.window(...)` entry still covers the app and remains deduplicated across profiles.
 
 ### Multiple profiles (`profiles`)
 
@@ -211,7 +218,7 @@ omarchy bar set ltm.workspace-launcher configPath "~/.config/omarchy/work-setup.
 
 `configPath` accepts `~` and `~/...` (expanded before reading the file and before calling `bin/launch-setup`).
 
-### Diagnóstico (`--doctor` / `--validate`)
+### Diagnostics (`--doctor` / `--validate`)
 
 Run a read-only diagnosis of the installation and configuration:
 
@@ -246,14 +253,14 @@ reloads Hyprland. Use `--json` for machine-readable output in automation.
 
 ```bash
 omarchy plugin validate .
-qmllint -I "$OMARCHY_PATH/shell" BarWidget.qml
+qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" BarWidget.qml
 ./tests/test-scripts.sh
 ```
 
 ## Changelog
 
-Mudanças e progresso das melhorias ficam registrados em [CHANGELOG.md](CHANGELOG.md).
+Changes and improvement progress are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-MIT
+MIT © 2026 Lucas Thales Maxi — see [LICENSE](LICENSE).

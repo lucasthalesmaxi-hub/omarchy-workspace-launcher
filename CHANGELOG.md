@@ -26,7 +26,7 @@ e o projeto usa versionamento semântico.
     sobrescrita, JSON inválido, workspace inválido e combinações de flags
     inválidas) e checagens estáticas dos ganchos do assistente no QML.
 - **Melhoria 2 — Comando de diagnóstico `--doctor` / `--validate`**
-  - Novas flags aliases `--doctor` e `--validate` em `bin/generate-hypr-rules`,
+  - Novas flags `--doctor` e `--validate` (aliases) em `bin/generate-hypr-rules`,
     com saída humana legível e `--json` para automação.
   - Validação somente leitura do config: existência/leitura, JSON, schema
     (`notify`, `icon`, `launchGraceSeconds`, `keybind`, `defaultProfile`,
@@ -42,7 +42,7 @@ e o projeto usa versionamento semântico.
     recarrega o Hyprland.
   - Testes automatizados cobrindo config válido, modo `--json`, aliases,
     ausência de escrita/reload, avisos, JSON quebrado, schema inválido,
-    executable ausente, workspaces/classes duplicados e conflitos de flags.
+    executável ausente, workspaces/classes duplicados e conflitos de flags.
   - Validação final (23/12/2026): 21 blocos de teste em
     `tests/test-scripts.sh`, `omarchy plugin validate .`, `qmllint` e
     `--doctor` no config real do plugin instalado passaram sem erros
@@ -80,6 +80,17 @@ e o projeto usa versionamento semântico.
     `enforceWorkspace` com alias/`initialClass` e erros de uso de `--running`.
   - Documentação dos novos campos, exemplo de seletor flexível e de
     `--discover --running` no `README.md`.
+  - Validação final (23/12/2026): 22 blocos de teste em `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` e `--doctor` no config real do plugin
+    instalado passaram sem erros.
+
+### Fixed
+
+- Correções de documentação: seções remanescentes em português no `README.md`
+  traduzidas para inglês, adicionada seção de requisitos, link para `LICENSE`,
+  descrição atualizada de seletores flexíveis e comando de `qmllint` com
+  fallback para `/usr/share/omarchy`; pequenos ajustes de redação no
+  `CHANGELOG.md` e registro da validação final da Melhoria 3.
 
 ## Progresso das melhorias (`MELHORIAS.txt`)
 
