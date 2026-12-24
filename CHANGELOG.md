@@ -130,6 +130,10 @@ and this project uses semantic versioning.
     `/proc/self/comm` instead of symlinking `/bin/sleep`.
   - README updated with the workflow status badge and a CI section describing
     the jobs and how to run them locally.
+  - Final validation (2026-12-23): 23 test blocks in `tests/test-scripts.sh`,
+    `actionlint`, `omarchy plugin validate .` and `qmllint` passed locally;
+    the GitHub Actions **Validate** workflow passed both jobs (`Shell and
+    Python tests` and `Omarchy validators`) on push to `main` (run 51482109061).
 
 ### Changed
 
