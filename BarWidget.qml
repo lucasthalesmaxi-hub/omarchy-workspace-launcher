@@ -153,6 +153,7 @@ BarWidget {
   property string pendingProfileWrite: ""
   property var appStatuses: ({})
   property var appIcons: ({})
+  property bool localBatteryBlocked: false
   property string configIcon: ""
   property bool popupOpen: false
   property bool statusRefreshPending: false
@@ -784,9 +785,9 @@ BarWidget {
     if (root.serviceActionListener) ServiceLink.unsubscribeActions(root.serviceActionListener)
   }
 
-  function launchSetup(fromPopup) {
+  function launchSetup(fromPopup, forceBattery) {
     if (!root.bar) return
-    root.bar.run(root.launcherCommand([]))
+    root.bar.run(root.launcherCommand(forceBattery ? ["--force-battery"] : []))
     if (fromPopup) statusRefreshTimer.restart()
   }
 
@@ -798,8 +799,11 @@ BarWidget {
 
   function launchFromPopup() {
     root.popupOpen = false
-    root.launchSetup(true)
+    if (root.batteryBlocked) root.launchSetup(true, true)
+    else root.launchSetup(true)
   }
+
+  readonly property bool batteryBlocked: root.svc ? root.svc.batteryBlocked : root.localBatteryBlocked
 
   function teardownSetup() {
     if (!root.bar || root.badgeOpen < 1) return
@@ -1417,12 +1421,14 @@ BarWidget {
     var map = {}
     var warnings = {}
     var icons = {}
+    var batteryBlocked = false
     var text = String(raw || "[]")
     if (text.length > 262144) {
       root.appStatuses = map
       root.appWarnings = warnings
       root.localStatusLoaded = false
       root.statusError = "invalid_status"
+      root.localBatteryBlocked = false
       return
     }
     var parsed
@@ -1433,6 +1439,7 @@ BarWidget {
       root.appWarnings = warnings
       root.localStatusLoaded = false
       root.statusError = "invalid_status"
+      root.localBatteryBlocked = false
       return
     }
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.error === "string") {
@@ -1440,6 +1447,7 @@ BarWidget {
       root.appWarnings = warnings
       root.localStatusLoaded = false
       root.statusError = parsed.error.slice(0, 200)
+      root.localBatteryBlocked = false
       return
     }
     var list = null
@@ -1450,9 +1458,11 @@ BarWidget {
       root.appWarnings = warnings
       root.localStatusLoaded = false
       root.statusError = "invalid_status"
+      root.localBatteryBlocked = false
       return
     }
     var allowed = ["open", "launching", "missing", "unknown", "closed"]
+    batteryBlocked = list.length > 0 && list[0].batteryBlocked === true
     for (var i = 0; i < list.length && i < 64; i++) {
       var item = list[i]
       if (!item || typeof item !== "object" || Array.isArray(item)) continue
@@ -1474,6 +1484,7 @@ BarWidget {
     root.appStatuses = map
     root.appWarnings = warnings
     root.appIcons = icons
+    root.localBatteryBlocked = batteryBlocked
     root.localStatusLoaded = true
     root.statusError = ""
     rulesFile.reload()
@@ -2193,6 +2204,17 @@ BarWidget {
           text: strings.t("popup.keyboardHint")
           color: Commons.Color.popups.text
           opacity: 0.55
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+
+        Text {
+          visible: root.batteryBlocked && root.parsedApps.length > 0
+          width: parent.width
+          wrapMode: Text.WordWrap
+          textFormat: Text.PlainText
+          text: strings.t("popup.batteryBlocked")
+          color: "#FBBF24"
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
         }
@@ -2975,7 +2997,7 @@ BarWidget {
           activeFocusOnTab: true
           Accessible.role: Accessible.Button
           Accessible.name: root.setupMissingCount > 0
-            ? strings.t("popup.launchCount").arg(root.setupMissingCount)
+            ? (root.batteryBlocked ? strings.t("popup.launchOnBattery") : strings.t("popup.launchCount").arg(root.setupMissingCount))
             : (root.badgeLaunching > 0
               ? strings.t("popup.setupStarting").arg(root.badgeProgressCount).arg(root.setupTotalCount)
               : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount))
@@ -2993,7 +3015,7 @@ BarWidget {
             anchors.centerIn: parent
             textFormat: Text.PlainText
             text: root.setupMissingCount > 0
-              ? strings.t("popup.launchCount").arg(root.setupMissingCount)
+              ? (root.batteryBlocked ? strings.t("popup.launchOnBattery") : strings.t("popup.launchCount").arg(root.setupMissingCount))
               : (root.badgeLaunching > 0
                 ? strings.t("popup.setupStarting").arg(root.badgeProgressCount).arg(root.setupTotalCount)
                 : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount))
@@ -3006,7 +3028,7 @@ BarWidget {
             id: launchArea
             anchors.fill: parent
             hoverEnabled: true
-            enabled: root.setupMissingCount > 0
+            enabled: root.setupMissingCount > 0 || root.batteryBlocked
             cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: root.launchFromPopup()
           }

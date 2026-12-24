@@ -119,5 +119,18 @@
   "settings.operationError": "A operação falhou.",
   "settings.moveUp": "Mover app para cima",
   "settings.moveDown": "Mover app para baixo",
-  "popup.setupStarting": "Iniciando (%1/%2)"
+  "popup.setupStarting": "Iniciando (%1/%2)",
+  "popup.batteryBlocked": "Este perfil exige energia na tomada. Você pode iniciá-lo mesmo assim.",
+  "popup.launchOnBattery": "Abrir mesmo na bateria",
+  "settings.requireAC": "Exigir energia na tomada para este perfil",
+  "settings.exportProfile": "Exportar perfil",
+  "settings.importProfile": "Importar perfil",
+  "settings.importPath": "Caminho do arquivo de perfil",
+  "settings.importName": "Nome do perfil importado (opcional)",
+  "settings.overwriteProfile": "Sobrescrever perfil existente",
+  "settings.windowMonitor": "Conector do monitor",
+  "settings.windowSize": "Tamanho da janela (largura, altura)",
+  "settings.windowMove": "Posição da janela (x, y)",
+  "settings.windowFloating": "Janela flutuante",
+  "settings.windowFullscreen": "Estado da janela (0–3)"
 }

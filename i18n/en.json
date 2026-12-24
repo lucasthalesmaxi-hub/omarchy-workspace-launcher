@@ -119,5 +119,18 @@
   "settings.operationError": "Operation failed.",
   "settings.moveUp": "Move app up",
   "settings.moveDown": "Move app down",
-  "popup.setupStarting": "Starting (%1/%2)"
+  "popup.setupStarting": "Starting (%1/%2)",
+  "popup.batteryBlocked": "This profile is waiting for AC power. You can launch it anyway.",
+  "popup.launchOnBattery": "Launch anyway on battery",
+  "settings.requireAC": "Require AC power for this profile",
+  "settings.exportProfile": "Export profile",
+  "settings.importProfile": "Import profile",
+  "settings.importPath": "Portable profile file path",
+  "settings.importName": "Imported profile name (optional)",
+  "settings.overwriteProfile": "Overwrite an existing profile",
+  "settings.windowMonitor": "Monitor connector",
+  "settings.windowSize": "Window size (width, height)",
+  "settings.windowMove": "Window position (x, y)",
+  "settings.windowFloating": "Floating window",
+  "settings.windowFullscreen": "Window state (0–3)"
 }

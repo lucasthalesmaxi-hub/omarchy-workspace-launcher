@@ -755,6 +755,14 @@ Extra gestures on the bar icon and in the popup:
   edge and the popup. It is automatically disabled when the bar is on the right
   edge.
 
+### Layout snapshots, portable profiles and AC power
+
+Profiles can capture and restore window placement. `--snapshot-profile NAME` reads mapped Hyprland clients and stores their workspace plus, when available, the monitor connector, floating state, size, position and fullscreen/maximize state. Generated Lua uses Omarchy's `o.window(match, rules)` helper. The optional app fields are `monitor`, `floating`, `size: [width, height]`, `move: [x, y]`, and `fullscreen` (`false`/`0` normal, `1` maximize, `2` fullscreen, `3` both).
+
+Export a portable profile with `bin/generate-hypr-rules --export-profile NAME` (JSON to stdout) or `--export-profile NAME --output FILE`. The envelope uses format `omarchy-workspace-launcher-profile` and schema version `1`; absolute executable paths are reduced to portable executable names and matching `.desktop` IDs are included when found. Import with `--import-profile FILE`, optionally setting `--profile-name NAME`; an existing name is protected unless `--force` is supplied. Imported commands resolve through desktop IDs/classes and then `PATH`, and unresolved programs remain as portable names with a warning. Settings provides export and import controls.
+
+Set profile (or simple root config) `requireAC: true` to pause launches while the notebook is on battery. `launch-setup --status` reports `onAC`, `requireAC`, and `batteryBlocked`. A blocked normal launch exits with code `2` and sends a notification unless notifications are disabled. Use `--force-battery` to launch anyway. Systems without a `Mains` power supply are treated as connected to AC; tests can point `OMARCHY_WL_POWER_SUPPLY_DIR` at a mock supply directory.
+
 ### Diagnostics (`--doctor` / `--validate`)
 
 Run a read-only diagnosis of the installation and configuration:

@@ -58,6 +58,9 @@ Item {
   property var statuses: ({})
   property var warnings: ({})
   property var items: []
+  property bool onAC: true
+  property bool requireAC: false
+  property bool batteryBlocked: false
   property bool refreshing: false
   property bool refreshPending: false
   property string lastError: ""
@@ -119,6 +122,9 @@ Item {
     root.statuses = ({})
     root.warnings = ({})
     root.items = []
+    root.onAC = true
+    root.requireAC = false
+    root.batteryBlocked = false
     root.lastError = ""
     root.hasLoaded = false
     root.lastUpdatedAt = 0
@@ -128,6 +134,9 @@ Item {
   function failStatus(message) {
     root.statuses = ({})
     root.warnings = ({})
+    root.onAC = true
+    root.requireAC = false
+    root.batteryBlocked = false
     root.items = []
     root.lastError = String(message || "status_failed").slice(0, 200)
     root.hasLoaded = false
@@ -244,6 +253,9 @@ Item {
     root.statuses = map
     root.warnings = warningMap
     root.items = entries
+    root.onAC = list.length > 0 && list[0].onAC === false ? false : true
+    root.requireAC = list.length > 0 && list[0].requireAC === true
+    root.batteryBlocked = list.length > 0 && list[0].batteryBlocked === true
     root.lastError = ""
     root.hasLoaded = true
     root.lastUpdatedAt = Date.now()

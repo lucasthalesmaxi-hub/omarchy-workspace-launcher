@@ -65,7 +65,15 @@ Item {
   property string editClass: ""
   property string editMatchTitle: ""
   property string editIcon: ""
+  property string editMonitor: ""
+  property string editSize: ""
+  property string editMove: ""
+  property bool editFloating: false
+  property int editFullscreen: 0
   property string snapshotProfileName: ""
+  property string portableImportPath: ""
+  property string portableImportName: ""
+  property bool overwritePortableProfile: false
   property int captureCountdown: 0
   property var doctorReport: null
   property string operationMode: ""
@@ -122,6 +130,16 @@ Item {
     }
     return Array.isArray(data.apps) ? data.apps : []
   }
+  readonly property bool activeRequireAC: {
+    if (root.rawProfiles.length > 0) {
+      for (var i = 0; i < root.rawProfiles.length; i++) {
+        var profile = root.rawProfiles[i]
+        if (profile && String(profile.name || "").trim() === root.selectedProfile) return profile.requireAC === true
+      }
+      return false
+    }
+    return !!(root.configData && root.configData.requireAC === true)
+  }
   readonly property var appRows: {
     var raw = root.activeRawApps
     var out = []
@@ -134,7 +152,12 @@ Item {
         workspace: entry.workspace !== undefined && entry.workspace !== null ? String(entry.workspace) : "",
         winClass: typeof entry["class"] === "string" ? entry["class"] : "",
         matchTitle: typeof entry.matchTitle === "string" ? entry.matchTitle : "",
-        icon: typeof entry.icon === "string" ? entry.icon : root.iconForName(entry.name)
+        icon: typeof entry.icon === "string" ? entry.icon : root.iconForName(entry.name),
+        monitor: typeof entry.monitor === "string" ? entry.monitor : "",
+        floating: entry.floating === true,
+        size: Array.isArray(entry.size) ? entry.size.join(", ") : "",
+        move: Array.isArray(entry.move) ? entry.move.join(", ") : "",
+        fullscreen: entry.fullscreen === true ? 2 : (typeof entry.fullscreen === "number" ? entry.fullscreen : 0)
       })
     }
     return out
@@ -263,6 +286,11 @@ Item {
     root.editClass = app.winClass
     root.editMatchTitle = app.matchTitle
     root.editIcon = app.icon
+    root.editMonitor = app.monitor
+    root.editFloating = app.floating
+    root.editSize = app.size
+    root.editMove = app.move
+    root.editFullscreen = app.fullscreen
     root.mutationError = ""
   }
 
@@ -273,6 +301,11 @@ Item {
     root.editClass = ""
     root.editMatchTitle = ""
     root.editIcon = ""
+    root.editMonitor = ""
+    root.editFloating = false
+    root.editSize = ""
+    root.editMove = ""
+    root.editFullscreen = 0
   }
 
   function requestRemoveApp(index) {
@@ -321,6 +354,8 @@ Item {
       }
       args.push("--remove-app")
       args.push(String(index))
+    } else if (mode === "profile") {
+      args.push("--update-profile", root.selectedProfile)
     } else {
       args.push("--update-config")
     }
@@ -352,6 +387,11 @@ Item {
     }
     if (String(root.editIcon || "").trim() !== "" || app.icon !== "") patch.icon = String(root.editIcon || "").trim()
     if (matchTitle !== "" || app.matchTitle !== "") patch.matchTitle = matchTitle
+    patch.monitor = String(root.editMonitor || "").trim()
+    patch.floating = root.editFloating
+    if (root.editSize.trim() !== "") patch.size = root.editSize.split(/[\s,]+/).filter(function(value) { return value !== "" }).map(Number)
+    if (root.editMove.trim() !== "") patch.move = root.editMove.split(/[\s,]+/).filter(function(value) { return value !== "" }).map(Number)
+    patch.fullscreen = root.editFullscreen
     root.startMutation("update", root.editingIndex, JSON.stringify(patch) + "\n")
   }
 
@@ -421,7 +461,7 @@ Item {
     root.operationStdoutDone = false
     root.operationStderrDone = false
     var command = [useLauncher ? root.launcherScript : root.generatorScript, "--config", root.configPath]
-    if (root.rawProfiles.length > 0 && root.selectedProfile !== "") command.push("--profile", root.selectedProfile)
+    if (["exportProfile", "importProfile"].indexOf(mode) === -1 && root.rawProfiles.length > 0 && root.selectedProfile !== "") command.push("--profile", root.selectedProfile)
     for (var i = 0; i < extraArgs.length; i++) command.push(extraArgs[i])
     operationProcess.command = command
     operationProcess.running = true
@@ -437,6 +477,34 @@ Item {
     var name = String(root.snapshotProfileName || "").trim()
     if (name === "") return
     root.runOperation("snapshot", ["--snapshot-profile", name], false)
+  }
+
+  function toggleRequireAC() {
+    if (root.rawProfiles.length > 0) {
+      if (root.selectedProfile === "") return
+      root.startMutation("profile", 0, JSON.stringify({ requireAC: !root.activeRequireAC }) + "\n")
+    } else {
+      root.startMutation("config", 0, JSON.stringify({ requireAC: !root.activeRequireAC }) + "\n")
+    }
+  }
+
+  function exportSelectedProfile() {
+    var name = root.rawProfiles.length > 0 ? root.selectedProfile : "Default"
+    if (name === "") return
+    var slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+    if (slug === "") slug = "profile"
+    var path = root.configHome + "/omarchy/profiles/" + slug + ".json"
+    root.runOperation("exportProfile", ["--export-profile", name, "--output", path], false)
+  }
+
+  function importPortableProfile() {
+    var path = String(root.portableImportPath || "").trim()
+    if (path === "") return
+    var args = ["--import-profile", root.expandPath(path)]
+    var name = String(root.portableImportName || "").trim()
+    if (name !== "") args.push("--profile-name", name)
+    if (root.overwritePortableProfile) args.push("--force")
+    root.runOperation("importProfile", args, false)
   }
 
   function mergeTemplate(name) {
@@ -474,6 +542,11 @@ Item {
         root.editMatchTitle = String(captured.matchTitle || "")
         root.editWorkspace = String(captured.workspace || "")
         root.editIcon = String(captured.icon || "")
+        root.editMonitor = String(captured.monitor || "")
+        root.editFloating = captured.floating === true
+        root.editSize = Array.isArray(captured.size) ? captured.size.join(", ") : ""
+        root.editMove = Array.isArray(captured.move) ? captured.move.join(", ") : ""
+        root.editFullscreen = captured.fullscreen === true ? 2 : (typeof captured.fullscreen === "number" ? captured.fullscreen : 0)
       } catch (e) { root.mutationError = strings.t("settings.captureError") }
     } else if (mode === "doctor") {
       try { root.doctorReport = JSON.parse(root.operationStdout) }
@@ -481,7 +554,8 @@ Item {
     } else if (mode === "snapshot") {
       root.notice = strings.t("settings.snapshotSaved")
     } else {
-      root.notice = mode === "template" ? strings.t("settings.templateMerged") : strings.t("settings.saved")
+      root.notice = mode === "template" ? strings.t("settings.templateMerged")
+        : (mode === "exportProfile" ? root.operationStdout.trim() : strings.t("settings.saved"))
     }
     if (mode !== "doctor" && mode !== "capture") {
       configFile.reload()
@@ -1169,6 +1243,65 @@ Item {
                       onTextChanged: if (text !== root.editIcon) root.editIcon = text
                     }
 
+                    TextField {
+                      Accessible.name: strings.t("settings.windowMonitor")
+                      Layout.fillWidth: true
+                      placeholderText: strings.t("settings.windowMonitor")
+                      text: root.editMonitor
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      onTextChanged: if (text !== root.editMonitor) root.editMonitor = text
+                    }
+                    TextField {
+                      Accessible.name: strings.t("settings.windowSize")
+                      Layout.fillWidth: true
+                      placeholderText: strings.t("settings.windowSize")
+                      text: root.editSize
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      onTextChanged: if (text !== root.editSize) root.editSize = text
+                    }
+                    TextField {
+                      Accessible.name: strings.t("settings.windowMove")
+                      Layout.fillWidth: true
+                      placeholderText: strings.t("settings.windowMove")
+                      text: root.editMove
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      onTextChanged: if (text !== root.editMove) root.editMove = text
+                    }
+                    RowLayout {
+                      Layout.fillWidth: true
+                      Button {
+                        Layout.fillWidth: true
+                        text: strings.t("settings.windowFloating") + (root.editFloating ? " ✓" : "")
+                        Accessible.name: strings.t("settings.windowFloating")
+                        tooltipText: Accessible.name
+                        focusable: true
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.accent
+                        fontSize: Style.font.caption
+                        onClicked: root.editFloating = !root.editFloating
+                      }
+                      Button {
+                        Layout.fillWidth: true
+                        text: strings.t("settings.windowFullscreen") + " " + root.editFullscreen
+                        Accessible.name: strings.t("settings.windowFullscreen")
+                        tooltipText: Accessible.name
+                        focusable: true
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.accent
+                        fontSize: Style.font.caption
+                        onClicked: root.editFullscreen = (root.editFullscreen + 1) % 4
+                      }
+                    }
+
                     Button {
                       Accessible.role: Accessible.Button
                       Accessible.name: root.captureCountdown > 0
@@ -1323,6 +1456,80 @@ Item {
                       accent: Commons.Color.accent
                       fontSize: Style.font.bodySmall
                       onClicked: root.startSnapshotProfile()
+                    }
+                  }
+
+                  Flow {
+                    Layout.fillWidth: true
+                    spacing: Style.space(5)
+                    Button {
+                      text: strings.t("settings.requireAC") + (root.activeRequireAC ? " ✓" : "")
+                      Accessible.name: strings.t("settings.requireAC")
+                      tooltipText: Accessible.name
+                      enabled: !root.mutationSaving && !mutationProcess.running
+                      focusable: true
+                      foreground: root.activeRequireAC ? Commons.Color.accent : Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.toggleRequireAC()
+                    }
+                    Button {
+                      text: strings.t("settings.exportProfile")
+                      Accessible.name: text
+                      tooltipText: text
+                      enabled: !operationProcess.running && (root.rawProfiles.length === 0 || root.selectedProfile !== "")
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.exportSelectedProfile()
+                    }
+                  }
+
+                  TextField {
+                    Layout.fillWidth: true
+                    Accessible.name: strings.t("settings.importPath")
+                    placeholderText: strings.t("settings.importPath")
+                    text: root.portableImportPath
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    onTextChanged: root.portableImportPath = text
+                  }
+                  RowLayout {
+                    Layout.fillWidth: true
+                    TextField {
+                      Layout.fillWidth: true
+                      Accessible.name: strings.t("settings.importName")
+                      placeholderText: strings.t("settings.importName")
+                      text: root.portableImportName
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      onTextChanged: root.portableImportName = text
+                    }
+                    Button {
+                      text: strings.t("settings.overwriteProfile") + (root.overwritePortableProfile ? " ✓" : "")
+                      Accessible.name: strings.t("settings.overwriteProfile")
+                      tooltipText: Accessible.name
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.overwritePortableProfile = !root.overwritePortableProfile
+                    }
+                    Button {
+                      text: strings.t("settings.importProfile")
+                      Accessible.name: text
+                      tooltipText: text
+                      enabled: root.portableImportPath.trim() !== "" && !operationProcess.running
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.importPortableProfile()
                     }
                   }
 

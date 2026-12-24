@@ -339,6 +339,47 @@ def get_running_clients() -> list[dict]:
     return [client for client in data if isinstance(client, dict)]
 
 
+def get_monitor_name_map() -> dict[int, str]:
+    try:
+        result = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True, timeout=5, check=False)
+        monitors = json.loads(result.stdout or "[]") if result.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError):
+        return {}
+    if not isinstance(monitors, list):
+        return {}
+    out = {}
+    for monitor in monitors:
+        if not isinstance(monitor, dict):
+            continue
+        monitor_id, name = monitor.get("id"), normalize_monitor(monitor.get("name"))
+        if isinstance(monitor_id, int) and not isinstance(monitor_id, bool) and name:
+            out[monitor_id] = name
+    return out
+
+
+def captured_layout_fields(client: dict, monitor_names: dict[int, str]) -> dict:
+    out = {}
+    monitor_value = client.get("monitor")
+    monitor_name = normalize_monitor(monitor_value)
+    if not monitor_name and isinstance(monitor_value, int) and not isinstance(monitor_value, bool):
+        monitor_name = monitor_names.get(monitor_value, "")
+    if monitor_name:
+        out["monitor"] = monitor_name
+    floating = client.get("floating") is True
+    if floating:
+        out["floating"] = True
+        size = normalize_layout_pair(client.get("size"), True)
+        position = normalize_layout_pair(client.get("at"), False)
+        if size:
+            out["size"] = size
+        if position:
+            out["move"] = position
+    fullscreen = normalize_fullscreen(client.get("fullscreen"))
+    if fullscreen not in (None, False, 0):
+        out["fullscreen"] = fullscreen
+    return out
+
+
 def snapshot_command(pid: object, client: dict, desktop_apps: list[dict]) -> list[str]:
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return []
@@ -371,6 +412,8 @@ def snapshot_profile(config_path: Path, profile_name: str) -> int:
     if not name:
         raise ValueError("invalid profile name")
     clients = get_running_clients()
+    monitor_names = get_monitor_name_map()
+    monitor_count = max(1, len(monitor_names))
     desktops = discover_apps()
     by_class: dict[str, int] = {}
     for client in clients:
@@ -397,6 +440,9 @@ def snapshot_profile(config_path: Path, profile_name: str) -> int:
             "name": clean_string(app_name), "command": command[:MAX_ARGS],
             "class": normalize_class_value(cls), "workspace": workspace["id"],
         }
+        entry.update(captured_layout_fields(client, monitor_names))
+        if monitor_count < 2 and not entry.get("monitor"):
+            entry.pop("monitor", None)
         desktop_match = next((item for item in desktops if cls.lower() in {
             str(item.get("class", "")).lower(), str(item.get("desktopId", "")).lower()
         }), None)
@@ -426,7 +472,7 @@ def snapshot_profile(config_path: Path, profile_name: str) -> int:
         profiles.append(snapshot)
     else:
         snapshot["icon"] = found.get("icon", "")
-        for key in ("preCommand", "postCommand", "autoSwitchOnMonitor"):
+        for key in ("preCommand", "postCommand", "autoSwitchOnMonitor", "requireAC"):
             if key in found:
                 snapshot[key] = found[key]
         profiles[profiles.index(found)] = snapshot
@@ -479,6 +525,7 @@ def capture_active_window() -> int:
     desktop = next((item for item in desktops if cls.lower() in {str(item.get("class", "")).lower(), str(item.get("desktopId", "")).lower()}), {})
     entry = {"name": desktop.get("name") or clean_string(client.get("title")) or cls,
              "command": command, "class": cls, "workspace": workspace["id"]}
+    entry.update(captured_layout_fields(client, get_monitor_name_map()))
     if client.get("title"):
         entry["matchTitle"] = normalize_match_title(client["title"])
     if desktop.get("icon"):
@@ -487,6 +534,147 @@ def capture_active_window() -> int:
         entry["desktopId"] = desktop["desktopId"]
     print(json.dumps(entry, ensure_ascii=False))
     return 0
+
+
+def desktop_for_profile_app(app: dict, desktops: list[dict]) -> dict | None:
+    desktop_id = clean_string(app.get("desktopId"), 256).lower()
+    selectors = {str(value).strip().lower() for value in [app.get("class"), app.get("initialClass"), *app.get("classAliases", [])] if isinstance(value, str) and value.strip()}
+    command = app.get("command") if isinstance(app.get("command"), list) else []
+    executable = Path(command[0]).name.lower() if command and isinstance(command[0], str) else ""
+    for desktop in desktops:
+        candidate_id = str(desktop.get("desktopId", "")).lower()
+        if desktop_id and candidate_id == desktop_id:
+            return desktop
+    for desktop in desktops:
+        candidate_class = str(desktop.get("class", "")).lower()
+        candidate_id = str(desktop.get("desktopId", "")).lower()
+        candidate_exec = Path(desktop["command"][0]).name.lower() if desktop.get("command") else ""
+        if candidate_class in selectors or candidate_id in selectors or (executable and executable == candidate_exec):
+            return desktop
+    return None
+
+
+def export_portable_profile(config_path: Path, profile_name: str) -> dict:
+    data = load_json_config_file(config_path)
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    wanted = strict_profile_name(profile_name)
+    if not wanted:
+        raise ValueError("invalid profile name")
+    raw_profiles = data.get("profiles")
+    if isinstance(raw_profiles, list) and raw_profiles:
+        selected = next((item for item in raw_profiles if isinstance(item, dict) and strict_profile_name(item.get("name")) == wanted), None)
+        if selected is None:
+            raise ValueError(f"profile not found: {comment_text(wanted)}")
+        profile = {key: selected[key] for key in ("name", "icon", "requireAC", "autoSwitchOnMonitor", "preCommand", "postCommand") if key in selected}
+        raw_apps = selected.get("apps", [])
+    else:
+        profile = {"name": wanted}
+        for key in ("icon", "requireAC", "preCommand", "postCommand"):
+            if key in data:
+                profile[key] = data[key]
+        raw_apps = data.get("apps", [])
+    if not isinstance(raw_apps, list) or len(raw_apps) > MAX_APPS:
+        raise ValueError("profile apps must be an array with at most 32 entries")
+    desktops = discover_apps()
+    apps = []
+    for raw in raw_apps:
+        if not isinstance(raw, dict):
+            raise ValueError("profile app entries must be objects")
+        app = parse_init_app(raw)
+        if app is None:
+            raise ValueError(f"invalid app in profile: {comment_text(str(raw.get('name', '')))}")
+        window_layout_fields(raw, strict=True)
+        desktop = desktop_for_profile_app(raw, desktops)
+        if desktop:
+            app["desktopId"] = desktop["desktopId"]
+        command = list(app["command"])
+        if command[0].startswith("/") or "/" in command[0]:
+            command[0] = Path(command[0]).name
+        app["command"] = command
+        for key in ("delaySeconds", "waitForClass"):
+            if key in raw:
+                app[key] = raw[key]
+        apps.append(app)
+    profile["name"] = wanted
+    profile["apps"] = apps
+    return {"format": "omarchy-workspace-launcher-profile", "schemaVersion": 1, "profile": profile}
+
+
+def resolve_imported_command(app: dict, desktops: list[dict]) -> tuple[list[str], str | None]:
+    desktop = desktop_for_profile_app(app, desktops)
+    portable = list(app["command"])
+    if desktop and desktop.get("command"):
+        return [desktop["command"][0], *portable[1:]], None
+    executable = Path(portable[0]).name
+    found = shutil.which(executable)
+    if found:
+        return [found, *portable[1:]], None
+    return [executable, *portable[1:]], f"{app['name']}: '{executable}' is not installed; kept the portable command"
+
+
+def import_portable_profile(config_path: Path, source_path: Path, profile_name: str | None, force: bool) -> list[str]:
+    envelope = load_json_config_file(source_path)
+    if not isinstance(envelope, dict) or envelope.get("format") != "omarchy-workspace-launcher-profile" or envelope.get("schemaVersion") != 1:
+        raise ValueError("unsupported portable profile format or schemaVersion")
+    imported = envelope.get("profile")
+    if not isinstance(imported, dict):
+        raise ValueError("portable profile must contain a profile object")
+    name = strict_profile_name(profile_name) if profile_name is not None else strict_profile_name(imported.get("name"))
+    if not name:
+        raise ValueError("profile name is missing or invalid")
+    raw_apps = imported.get("apps")
+    if not isinstance(raw_apps, list) or not raw_apps or len(raw_apps) > MAX_APPS:
+        raise ValueError("portable profile apps must contain 1 to 32 entries")
+    profile = {key: imported[key] for key in ("icon", "requireAC", "autoSwitchOnMonitor", "preCommand", "postCommand") if key in imported}
+    profile["name"] = name
+    if "requireAC" in profile and not isinstance(profile["requireAC"], bool):
+        raise ValueError("profile requireAC must be a boolean")
+    if "autoSwitchOnMonitor" in profile and not normalize_monitor(profile["autoSwitchOnMonitor"]):
+        raise ValueError("profile autoSwitchOnMonitor must be a safe monitor connector name")
+    for key in ("preCommand", "postCommand"):
+        if key in profile and not valid_command(profile[key]):
+            raise ValueError(f"profile {key} must be a non-empty argv array")
+    desktops = discover_apps()
+    apps = []
+    warnings = []
+    for raw in raw_apps:
+        if not isinstance(raw, dict):
+            raise ValueError("portable app entries must be objects")
+        app = parse_init_app(raw)
+        if app is None:
+            raise ValueError(f"invalid portable app: {comment_text(str(raw.get('name', '')))}")
+        window_layout_fields(raw, strict=True)
+        command, warning = resolve_imported_command(app, desktops)
+        app["command"] = command
+        for key in ("delaySeconds", "waitForClass"):
+            if key in raw:
+                app[key] = raw[key]
+        apps.append(app)
+        if warning:
+            warnings.append(warning)
+    profile["apps"] = apps
+    data = load_json_config_file(config_path) if config_path.exists() else {"notify": True, "apps": []}
+    if not isinstance(data, dict):
+        raise ValueError("target config must be a JSON object")
+    profiles = data.setdefault("profiles", [])
+    if not isinstance(profiles, list):
+        raise ValueError("target config 'profiles' must be an array")
+    existing = next((item for item in profiles if isinstance(item, dict) and strict_profile_name(item.get("name")) == name), None)
+    if existing and not force:
+        raise ValueError(f"profile already exists: {comment_text(name)} (use --force to overwrite)")
+    if existing:
+        profiles[profiles.index(existing)] = profile
+    else:
+        if len(profiles) >= MAX_PROFILES:
+            raise ValueError(f"too many profiles (max {MAX_PROFILES})")
+        profiles.append(profile)
+    validate_full_config(data)
+    write_config_destination(config_path, data, True)
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    print(json.dumps({"imported": name, "warnings": warnings}, ensure_ascii=False))
+    return warnings
 
 
 def reorder_app(config_path: Path, profile_name: str | None, index: int, direction: str) -> None:
@@ -819,6 +1007,66 @@ def workspace_value(value: object):
     return None
 
 
+def normalize_monitor(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    monitor = value.strip()
+    return monitor if re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", monitor) else ""
+
+
+def normalize_layout_pair(value: object, positive: bool) -> list[int] | None:
+    if not isinstance(value, list) or len(value) != 2:
+        return None
+    pair = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int):
+            return None
+        if positive and not 1 <= item <= 16384:
+            return None
+        if not positive and not -32768 <= item <= 32768:
+            return None
+        pair.append(item)
+    return pair
+
+
+def normalize_fullscreen(value: object) -> bool | int | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1, 2, 3):
+        return value
+    return None
+
+
+def window_layout_fields(entry: dict, strict: bool = False) -> dict:
+    fields: dict = {}
+    if "monitor" in entry:
+        monitor = normalize_monitor(entry.get("monitor"))
+        if monitor:
+            fields["monitor"] = monitor
+        elif strict:
+            raise ValueError("'monitor' must be a safe Hyprland monitor connector name")
+    if "floating" in entry:
+        if isinstance(entry.get("floating"), bool):
+            if entry["floating"]:
+                fields["floating"] = True
+        elif strict:
+            raise ValueError("'floating' must be a boolean")
+    for key, positive in (("size", True), ("move", False)):
+        if key in entry:
+            value = normalize_layout_pair(entry.get(key), positive)
+            if value is not None:
+                fields[key] = value
+            elif strict:
+                raise ValueError(f"'{key}' must be an array of two valid integers")
+    if "fullscreen" in entry:
+        value = normalize_fullscreen(entry.get("fullscreen"))
+        if value is not None:
+            fields["fullscreen"] = value
+        elif strict:
+            raise ValueError("'fullscreen' must be a boolean or integer from 0 to 3")
+    return fields
+
+
 def parse_init_app(entry: object) -> dict | None:
     if not isinstance(entry, dict):
         return None
@@ -846,6 +1094,7 @@ def parse_init_app(entry: object) -> dict | None:
         app["icon"] = icon
     if desktop_id:
         app["desktopId"] = desktop_id
+    app.update(window_layout_fields(entry))
     if class_aliases:
         app["classAliases"] = class_aliases
     if initial_class:
@@ -894,6 +1143,10 @@ def normalize_init_config(data: object) -> dict:
         "launchGraceSeconds": grace,
         "apps": apps,
     }
+    if "requireAC" in data:
+        if not isinstance(data["requireAC"], bool):
+            raise ValueError("'requireAC' must be a boolean")
+        config["requireAC"] = data["requireAC"]
     if data.get("keybind") is not None:
         keybind = normalize_keybind(data.get("keybind"))
         if not keybind:
@@ -926,6 +1179,7 @@ def parse_rule_app(entry: object) -> dict | None:
         "titleAliases": title_aliases,
         "workspace": target,
     }
+    app.update(window_layout_fields(entry))
     if not has_window_selector(app):
         return None
     return app
@@ -965,7 +1219,13 @@ def parse_profiles(data: dict) -> list[dict]:
         icon_raw = entry.get("icon")
         icon = comment_text(icon_raw)[:32] if isinstance(icon_raw, str) else ""
         seen.add(name)
-        profiles.append({"name": name, "icon": icon, "apps": apps})
+        profiles.append({
+            "name": name, "icon": icon, "apps": apps,
+            "requireAC": entry.get("requireAC") is True,
+            "autoSwitchOnMonitor": normalize_monitor(entry.get("autoSwitchOnMonitor")),
+            "preCommand": entry.get("preCommand", []),
+            "postCommand": entry.get("postCommand", []),
+        })
     return profiles
 
 
@@ -1002,7 +1262,7 @@ def combined_regex(values: list[str]) -> str:
     return "^(" + "|".join(regex_escape(value) for value in values) + ")$"
 
 
-def rule_line(app: dict) -> tuple[tuple[tuple[str, ...], tuple[str, ...], str], str]:
+def rule_line(app: dict) -> tuple[tuple[tuple[str, ...], tuple[str, ...], str, str], str]:
     target = app["workspace"]
     ws_str = target if "silent" in target.split() else f"{target} silent"
     classes = class_selectors(app)
@@ -1010,15 +1270,31 @@ def rule_line(app: dict) -> tuple[tuple[tuple[str, ...], tuple[str, ...], str], 
     class_pattern = lua_escape(combined_regex(classes)) if classes else ""
     title_pattern = lua_escape(combined_regex(titles)) if titles else ""
     if classes and titles:
-        line = (
-            f'o.window({{ class = "{class_pattern}", title = "{title_pattern}" }}, '
-            f'{{ workspace = "{lua_escape(ws_str)}" }})'
-        )
+        match = f'class = "{class_pattern}", title = "{title_pattern}"'
     elif classes:
-        line = f'o.window({{ class = "{class_pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})'
+        match = f'class = "{class_pattern}"'
     else:
-        line = f'o.window({{ title = "{title_pattern}" }}, {{ workspace = "{lua_escape(ws_str)}" }})'
-    return (tuple(sorted(classes)), tuple(sorted(titles)), ws_str), line
+        match = f'title = "{title_pattern}"'
+    rules = [f'workspace = "{lua_escape(ws_str)}"']
+    monitor = normalize_monitor(app.get("monitor"))
+    if monitor:
+        rules.append(f'monitor = "{lua_escape(monitor)}"')
+    if app.get("floating") is True:
+        rules.append("float = true")
+    size = normalize_layout_pair(app.get("size"), True)
+    if size:
+        rules.append(f"size = {{ {size[0]}, {size[1]} }}")
+    move = normalize_layout_pair(app.get("move"), False)
+    if move:
+        rules.append(f"move = {{ {move[0]}, {move[1]} }}")
+    fullscreen = normalize_fullscreen(app.get("fullscreen"))
+    if fullscreen is True or fullscreen == 2 or fullscreen == 3:
+        rules.append("fullscreen = true")
+    if isinstance(fullscreen, int) and not isinstance(fullscreen, bool) and fullscreen in (1, 3):
+        rules.append("maximize = true")
+    line = f'o.window({{ {match} }}, {{ {", ".join(rules)} }})'
+    layout_key = json.dumps({key: app.get(key) for key in ("monitor", "floating", "size", "move", "fullscreen")}, sort_keys=True)
+    return (tuple(sorted(classes)), tuple(sorted(titles)), ws_str, layout_key), line
 
 
 def keybind_line(keybind: str, config_path: Path) -> str:
@@ -1081,7 +1357,7 @@ def generate_lua(
         lines.append(keybind_line(keybind, config_path))
         lines.append("")
 
-    seen: set[tuple[tuple[str, ...], tuple[str, ...], str]] = set()
+    seen: set[tuple[tuple[str, ...], tuple[str, ...], str, str]] = set()
     count = 0
     for app in entries:
         key, line = rule_line(app)
@@ -1112,6 +1388,7 @@ def backup_path(out_path: Path) -> Path:
 
 
 def atomic_write(out_path: Path, text: str) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=out_path.parent,
         prefix=f".{out_path.name}.",
@@ -1365,6 +1642,10 @@ def doctor_diagnose_app_list(
         target = workspace_target(entry.get("workspace"))
         if not target:
             errors.append("invalid or missing 'workspace'")
+        try:
+            window_layout_fields(entry, strict=True)
+        except ValueError as exc:
+            errors.append(str(exc))
 
         raw_process = entry.get("process")
         if raw_process is not None and not isinstance(raw_process, str):
@@ -1472,6 +1753,8 @@ def doctor_diagnose_config(
         )
     if "notify" in data and not isinstance(data.get("notify"), bool):
         add_doctor_check(checks, "schema:notify", "error", "'notify' must be a boolean")
+    if "requireAC" in data and not isinstance(data.get("requireAC"), bool):
+        add_doctor_check(checks, "schema:requireAC", "error", "'requireAC' must be a boolean")
     if "icon" in data and not isinstance(data.get("icon"), str):
         add_doctor_check(checks, "schema:icon", "error", "'icon' must be a string")
     if "launchGraceSeconds" in data:
@@ -1547,11 +1830,13 @@ def doctor_diagnose_config(
                     profile_names.add(name)
                     profile_name_ok = True
                 profile_scope = f"profile:{name or index}"
+                if "requireAC" in entry and not isinstance(entry.get("requireAC"), bool):
+                    add_doctor_check(checks, f"profile:{index}:requireAC", "error", f"{profile_scope} requireAC must be a boolean")
                 doctor_check_hook(entry.get("preCommand"), "preCommand", profile_scope, checks, executable_targets)
                 doctor_check_hook(entry.get("postCommand"), "postCommand", profile_scope, checks, executable_targets)
                 monitor = entry.get("autoSwitchOnMonitor")
                 if monitor is not None:
-                    valid_monitor = isinstance(monitor, str) and bool(monitor.strip()) and len(monitor) <= 64 and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in monitor)
+                    valid_monitor = bool(normalize_monitor(monitor))
                     add_doctor_check(checks, f"profile:{index}:monitor", "ok" if valid_monitor else "error", f"{profile_scope} autoSwitchOnMonitor {'is valid' if valid_monitor else 'must be a non-empty monitor name'}")
                 apps_raw = entry.get("apps")
                 if not isinstance(apps_raw, list):
@@ -1656,6 +1941,27 @@ def validate_full_config(data: object) -> None:
     if not isinstance(data, dict):
         raise ValueError("top-level JSON value must be an object")
     ensure_supported_config_version(data)
+    for app_group in [data.get("apps", [])]:
+        if isinstance(app_group, list):
+            for app in app_group:
+                if isinstance(app, dict):
+                    window_layout_fields(app, strict=True)
+    raw_profiles_for_layout = data.get("profiles", [])
+    if isinstance(raw_profiles_for_layout, list):
+        for profile in raw_profiles_for_layout:
+            if not isinstance(profile, dict):
+                continue
+            if "requireAC" in profile and not isinstance(profile.get("requireAC"), bool):
+                raise ValueError("profile 'requireAC' must be a boolean")
+            if "autoSwitchOnMonitor" in profile and not normalize_monitor(profile.get("autoSwitchOnMonitor")):
+                raise ValueError("profile 'autoSwitchOnMonitor' must be a safe monitor connector name")
+            profile_apps = profile.get("apps", [])
+            if isinstance(profile_apps, list):
+                for app in profile_apps:
+                    if isinstance(app, dict):
+                        window_layout_fields(app, strict=True)
+    if "requireAC" in data and not isinstance(data.get("requireAC"), bool):
+        raise ValueError("root 'requireAC' must be a boolean")
     raw_apps = data.get("apps")
     if isinstance(raw_apps, list) and len(raw_apps) > MAX_APPS:
         raise ValueError(f"too many 'apps' entries (max {MAX_APPS})")
@@ -1742,6 +2048,11 @@ APP_PATCH_KEYS = {
     "enforceTimeoutSeconds",
     "icon",
     "desktopId",
+    "monitor",
+    "floating",
+    "size",
+    "move",
+    "fullscreen",
 }
 
 CONFIG_PATCH_KEYS = {
@@ -1750,6 +2061,7 @@ CONFIG_PATCH_KEYS = {
     "launchGraceSeconds",
     "keybind",
     "defaultProfile",
+    "requireAC",
 }
 
 
@@ -1843,6 +2155,14 @@ def normalize_app_patch(patch: object) -> dict:
                 raise ValueError(f"'{field}' must be a non-empty string up to 256 characters")
             else:
                 out[field] = clean_string(raw, 256)
+    for field in ("monitor", "floating", "size", "move", "fullscreen"):
+        if field in patch:
+            raw = patch.get(field)
+            if raw is None or raw == "":
+                out[field] = "" if field == "monitor" else False if field == "floating" else [] if field in ("size", "move") else 0
+                continue
+            normalized = window_layout_fields({field: raw}, strict=True)
+            out[field] = normalized.get(field, False if field == "floating" else 0 if field == "fullscreen" else [] if field in ("size", "move") else "")
     if "matchTitle" in patch:
         raw = patch.get("matchTitle")
         if raw is None or raw == "":
@@ -1957,7 +2277,28 @@ def normalize_config_patch(patch: object) -> dict:
             if not value:
                 raise ValueError("'defaultProfile' must be a non-empty string up to 40 characters")
             out["defaultProfile"] = value
+    if "requireAC" in patch:
+        if not isinstance(patch.get("requireAC"), bool):
+            raise ValueError("'requireAC' must be a boolean")
+        out["requireAC"] = patch["requireAC"]
     return out
+
+
+def mutate_update_profile(config_path: Path, profile_name: str, patch: object) -> None:
+    data = load_json_config_file(config_path)
+    if not isinstance(data, dict) or not isinstance(data.get("profiles"), list):
+        raise ValueError("--update-profile requires configured profiles")
+    name = strict_profile_name(profile_name)
+    if not name:
+        raise ValueError("invalid profile name")
+    target = next((item for item in data["profiles"] if isinstance(item, dict) and strict_profile_name(item.get("name")) == name), None)
+    if target is None:
+        raise ValueError(f"profile not found: {comment_text(name)}")
+    if not isinstance(patch, dict) or set(patch) != {"requireAC"} or not isinstance(patch.get("requireAC"), bool):
+        raise ValueError("--update-profile expects an object containing boolean requireAC")
+    target["requireAC"] = patch["requireAC"]
+    validate_full_config(data)
+    write_config_destination(config_path, data, True)
 
 
 def mutate_update_config(config_path: Path, patch: object) -> None:
@@ -2507,6 +2848,7 @@ def main() -> int:
     parser.add_argument("--merge-template", choices=["gaming", "work", "minimal"], default=None, help="Merge a bundled template into the current app list")
     parser.add_argument("--move-app", type=int, default=None, metavar="INDEX", help="Move an app up or down in its app list")
     parser.add_argument("--direction", choices=["up", "down"], default=None, help="Direction for --move-app")
+    parser.add_argument("--update-profile", default=None, metavar="NAME", help="Update selected profile settings from JSON on stdin")
     parser.add_argument(
         "--write",
         nargs="?",
@@ -2568,6 +2910,10 @@ def main() -> int:
         metavar="PROFILE",
         help="Print --config JSON to stdout; with PROFILE, export that profile as a standalone config",
     )
+    parser.add_argument("--export-profile", default=None, metavar="NAME", help="Export a portable profile envelope")
+    parser.add_argument("--output", type=Path, default=None, metavar="FILE", help="With --export-profile: atomically write the portable profile to FILE")
+    parser.add_argument("--import-profile", type=Path, default=None, metavar="FILE", help="Import a portable profile JSON file into --config")
+    parser.add_argument("--profile-name", default=None, metavar="NAME", help="With --import-profile: override the imported profile name")
     parser.add_argument(
         "--update-app",
         type=int,
@@ -2665,6 +3011,54 @@ def main() -> int:
             return 0
         if args.direction is not None:
             raise ValueError("--direction requires --move-app")
+        if args.update_profile is not None:
+            conflicting = any((args.doctor, args.fix, args.write is not None, args.discover is not None,
+                               args.init is not None, args.support_report is not None, args.list_backups,
+                               args.restore_backup is not None, args.update_config, args.update_app is not None,
+                               args.remove_app is not None, args.migrate, args.snapshot_profile is not None,
+                               args.import_path is not None, args.import_profile is not None,
+                               args.export is not None, args.export_profile is not None, args.preview,
+                               args.move_app is not None, args.merge_template is not None, args.capture_window))
+            if conflicting:
+                raise ValueError("--update-profile cannot be combined with other actions")
+            raw = sys.stdin.read(MAX_CONFIG_BYTES + 1)
+            if len(raw) > MAX_CONFIG_BYTES:
+                raise ValueError("update input is too large")
+            mutate_update_profile(args.config.expanduser(), args.update_profile, json.loads(raw))
+            return 0
+        if args.export_profile is not None:
+            if any((args.doctor, args.fix, args.write is not None,
+                    args.discover is not None, args.init is not None, args.support_report is not None,
+                    args.list_backups, args.restore_backup is not None, args.update_config,
+                    args.update_app is not None, args.remove_app is not None, args.migrate,
+                    args.snapshot_profile is not None, args.import_path is not None,
+                    args.import_profile is not None, args.export is not None, args.preview,
+                    args.move_app is not None, args.merge_template is not None, args.capture_window,
+                    args.profile is not None, args.force)):
+                raise ValueError("--export-profile cannot be combined with other actions")
+            payload = export_portable_profile(args.config.expanduser(), args.export_profile)
+            text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+            if args.output is None:
+                print(text, end="")
+            else:
+                atomic_write(args.output.expanduser(), text)
+                print(str(args.output.expanduser()))
+            return 0
+        if args.output is not None:
+            raise ValueError("--output requires --export-profile")
+        if args.import_profile is not None:
+            if any((args.doctor, args.fix, args.write is not None, args.discover is not None,
+                    args.init is not None, args.support_report is not None, args.list_backups,
+                    args.restore_backup is not None, args.update_config, args.update_app is not None,
+                    args.remove_app is not None, args.migrate, args.snapshot_profile is not None,
+                    args.import_path is not None, args.export is not None, args.export_profile is not None,
+                    args.preview, args.move_app is not None, args.merge_template is not None,
+                    args.capture_window, args.profile is not None)):
+                raise ValueError("--import-profile cannot be combined with other actions")
+            import_portable_profile(args.config.expanduser(), args.import_profile.expanduser(), args.profile_name, args.force)
+            return 0
+        if args.profile_name is not None:
+            raise ValueError("--profile-name requires --import-profile")
         if args.support_report is not None:
             conflicting = (
                 args.init is not None

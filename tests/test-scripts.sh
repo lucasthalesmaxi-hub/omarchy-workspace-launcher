@@ -25,6 +25,10 @@ printf '%s\n' "$*" >> "$MOCK_HYPRCTL_LOG"
 if [ "${MOCK_HYPRCTL_FAIL:-0}" = "1" ]; then
   exit 1
 fi
+if [ "$*" = "monitors -j" ]; then
+  printf '%s\n' "${MOCK_MONITORS:-[]}"
+  exit 0
+fi
 printf '%s\n' "${MOCK_CLIENTS:-[]}"
 EOF
 cat >"$MOCK/pgrep" <<'EOF'
@@ -2707,5 +2711,63 @@ MOCK_CLIENTS='[{"address":"0x123abc","class":"focus.App","mapped":true,"workspac
 grep -Fq -- 'dispatch hl.dsp.focus({ window = "address:0x123abc" })' "$MOCK_HYPRCTL_LOG"
 ! grep -Fq -- 'address:not-an-address' "$MOCK_HYPRCTL_LOG"
 grep -Fq 'root.launcherCommand(["--app", String(app.name || ""), "--focus"])' "$ROOT/BarWidget.qml"
+
+echo "42) Test layout snapshots/rules, portable profiles and AC power policy"
+LAYOUT_CFG="$TMP/layout.json"
+LAYOUT_CLIENT='[{"address":"0xabc123","pid":1,"mapped":true,"class":"layout.App","title":"Layout App","workspace":{"id":4,"name":"4"},"monitor":0,"floating":true,"size":[1280,800],"at":[120,80],"fullscreen":2}]'
+LAYOUT_MONITORS='[{"id":0,"name":"eDP-1"},{"id":1,"name":"HDMI-A-1"}]'
+python3 -c 'import time; time.sleep(30)' &
+LAYOUT_PID=$!
+LAYOUT_CLIENT="${LAYOUT_CLIENT/\"pid\":1/\"pid\":$LAYOUT_PID}"
+MOCK_CLIENTS="$LAYOUT_CLIENT" MOCK_MONITORS="$LAYOUT_MONITORS" "$GEN" --config "$LAYOUT_CFG" --snapshot-profile Layout >/dev/null
+kill "$LAYOUT_PID" 2>/dev/null || true
+wait "$LAYOUT_PID" 2>/dev/null || true
+jq -e '.profiles[0].apps[0] | .monitor == "eDP-1" and .floating == true and .size == [1280,800] and .move == [120,80] and .fullscreen == 2' "$LAYOUT_CFG" >/dev/null
+LAYOUT_LUA="$("$GEN" --config "$LAYOUT_CFG" --preview)"
+grep -Fq 'monitor = "eDP-1"' <<<"$LAYOUT_LUA"
+grep -Fq 'float = true' <<<"$LAYOUT_LUA"
+grep -Fq 'size = { 1280, 800 }' <<<"$LAYOUT_LUA"
+grep -Fq 'move = { 120, 80 }' <<<"$LAYOUT_LUA"
+grep -Fq 'fullscreen = true' <<<"$LAYOUT_LUA"
+if command -v luac >/dev/null 2>&1; then printf '%s\n' "$LAYOUT_LUA" >"$TMP/layout.lua"; luac -p "$TMP/layout.lua"; fi
+
+PORTABLE_CFG="$TMP/portable-source.json"
+cat >"$PORTABLE_CFG" <<'EOF'
+{"notify":false,"profiles":[{"name":"Portable","requireAC":true,"apps":[{"name":"Portable App","command":["/home/ltm/bin/portable-wrapper","--arg"],"class":"portable.App","workspace":3,"floating":true,"size":[900,700]}]}]}
+EOF
+PORTABLE_FILE="$TMP/portable-profile.json"
+"$GEN" --config "$PORTABLE_CFG" --export-profile Portable --output "$PORTABLE_FILE" >/dev/null
+jq -e '.format == "omarchy-workspace-launcher-profile" and .schemaVersion == 1 and .profile.apps[0].command[0] == "portable-wrapper" and .profile.requireAC == true' "$PORTABLE_FILE" >/dev/null
+IMPORT_CFG="$TMP/portable-destination.json"
+"$GEN" --config "$IMPORT_CFG" --import-profile "$PORTABLE_FILE" --profile-name Imported >/dev/null
+jq -e '.profiles[0].name == "Imported" and .profiles[0].apps[0].command[0] == "portable-wrapper"' "$IMPORT_CFG" >/dev/null
+if "$GEN" --config "$IMPORT_CFG" --import-profile "$PORTABLE_FILE" --profile-name Imported >/dev/null 2>&1; then exit 1; fi
+"$GEN" --config "$IMPORT_CFG" --import-profile "$PORTABLE_FILE" --profile-name Imported --force >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'portable-destination.json.bak.*' | wc -l)" -eq 1
+
+POWER_DIR="$TMP/power"
+mkdir -p "$POWER_DIR/AC"
+printf 'Mains\n' >"$POWER_DIR/AC/type"
+printf '0\n' >"$POWER_DIR/AC/online"
+POWER_CFG="$TMP/power-config.json"
+cat >"$POWER_CFG" <<'EOF'
+{"notify":false,"requireAC":true,"apps":[{"name":"Power App","command":["/bin/true"],"class":"power.App","workspace":1}]}
+EOF
+POWER_STATUS="$(OMARCHY_WL_POWER_SUPPLY_DIR="$POWER_DIR" MOCK_CLIENTS='[]' "$LAUNCH" --config "$POWER_CFG" --status)"
+jq -e '.[0].onAC == false and .[0].requireAC == true and .[0].batteryBlocked == true' <<<"$POWER_STATUS" >/dev/null
+set +e
+OMARCHY_WL_POWER_SUPPLY_DIR="$POWER_DIR" "$LAUNCH" --config "$POWER_CFG" >/dev/null 2>&1
+POWER_EXIT=$?
+set -e
+test "$POWER_EXIT" -eq 2
+OMARCHY_WL_POWER_SUPPLY_DIR="$POWER_DIR" "$LAUNCH" --config "$POWER_CFG" --force-battery --dry-run | jq -e '.plan | length == 1' >/dev/null
+OMARCHY_WL_POWER_SUPPLY_DIR="$POWER_DIR" "$LAUNCH" --config "$POWER_CFG" --force-battery --no-notify >/dev/null
+printf '1\n' >"$POWER_DIR/AC/online"
+POWER_STATUS="$(OMARCHY_WL_POWER_SUPPLY_DIR="$POWER_DIR" MOCK_CLIENTS='[]' "$LAUNCH" --config "$POWER_CFG" --status)"
+jq -e '.[0].onAC == true and .[0].batteryBlocked == false' <<<"$POWER_STATUS" >/dev/null
+grep -Fq 'root.batteryBlocked' "$ROOT/BarWidget.qml"
+grep -Fq 'function exportSelectedProfile()' "$ROOT/Settings.qml"
+grep -Fq 'function importPortableProfile()' "$ROOT/Settings.qml"
+grep -Fq 'settings.requireAC' "$ROOT/Settings.qml"
 
 echo "All tests passed."
