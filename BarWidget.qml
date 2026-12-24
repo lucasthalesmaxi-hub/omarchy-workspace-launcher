@@ -663,14 +663,8 @@ BarWidget {
 
   function activatePopupApp(app) {
     if (!app) return
-    if (root.statusFor(app.name) === "open") {
-      var workspace = String(app.workspace || "").trim()
-      if (workspace !== "") Quickshell.execDetached(["hyprctl", "dispatch", "workspace", workspace])
-      root.close()
-      return
-    }
     root.popupOpen = false
-    root.launchApp(app.name)
+    if (root.bar) root.bar.run(root.launcherCommand(["--app", String(app.name || ""), "--focus"]))
   }
 
   function appIconSource(icon) {

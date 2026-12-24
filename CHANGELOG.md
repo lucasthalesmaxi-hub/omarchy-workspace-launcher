@@ -17,6 +17,17 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Fixed
 
+## [1.6.1] - 2026-12-24
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Popup app clicks now launch the app when needed, move its matched window to
+  the configured workspace, and focus that exact window after it appears.
+
 ## [1.6.0] - 2026-12-24
 
 ### Added
@@ -663,6 +674,7 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
 [Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.0...HEAD
+[1.6.1]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.3.0...v1.4.0
