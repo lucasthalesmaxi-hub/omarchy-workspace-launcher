@@ -14,6 +14,8 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Tray-aware:** when an app has a window selector (for example `class`, `classAliases`, `initialClass`, `matchTitle`, or `titleAliases`), that selector is authoritative; a running process without a visible window (e.g. Steam minimized to tray) is asked to reopen its window instead of being skipped.
 - **No shell injection:** `command` entries are argv arrays executed directly without a shell; tooltip markup is neutralized and all popup text uses `Text.PlainText`.
 - **Multiple setup profiles:** configure optional `profiles` in the same JSON and switch the active profile from the popup, with middle-click or scroll on the bar icon. The chosen profile is persisted and the generated Lua rules cover every profile at once.
+- **Live session tools:** snapshot open windows into a profile, close only matching setup windows, sequence dependent app launches with delays, and inspect/repair generated Hyprland integration with `--doctor`.
+- **App icons and progress:** app icons resolve from XDG desktop entries or an explicit `icon`, the bar counts open and starting apps live, and selecting an open app focuses its workspace.
 - **Delayed window matching:** per-app `matchTitle` (exact Hyprland window title), `classAliases`, `initialClass` and `titleAliases` make the same JSON work across X11/Wayland, Flatpak/Snap, Electron and different app versions; optional post-launch `enforceWorkspace` fallback moves windows that appear late or change class/title after mapping.
 - **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config, combining class/title aliases into safe alternation regexes and deduplicating rules shared by profiles.
 - **App autodiscovery (`.desktop`):** `bin/generate-hypr-rules --discover [QUERY]` scans XDG/Flatpak `.desktop` entries and prints their `name`, `command`, `class`, `classSource` and `desktopId` as JSON; `--init [PATH]` writes a ready-to-use config from installed apps. Add `--running` to cross-reference open Hyprland windows (`hyprctl clients -j`) and report each app's `running` state, `observedClasses`, `observedTitles` and matching `windows`.
@@ -262,6 +264,64 @@ When `profiles` is absent or empty, the root `apps` and `icon` are used exactly 
 - The bar popup shows compact profile chips at the top when there are 2+ profiles. Clicking a chip, middle-clicking the bar icon, or scrolling over it switches profiles, updates the icon/tooltip/apps/status immediately, and persists the choice to `$XDG_STATE_HOME/omarchy-workspace-launcher/active-profile` (fallback `~/.local/state/omarchy-workspace-launcher/active-profile`).
 - CLI: `bin/launch-setup --profile Work`, `bin/launch-setup --profile Work --status`, and `bin/launch-setup --profile Work --dry-run` select a profile explicitly; an unknown name exits with code `1`.
 - `bin/generate-hypr-rules` generates rules for all profiles and deduplicates identical rules so switching profiles in the bar never requires regenerating Hyprland rules. Use `--profile Work` to generate only one profile's rules.
+
+### Session orchestration and app fields
+
+App entries accept optional `icon` (theme icon name or absolute image path),
+`delaySeconds` (`0`–`30`) and `waitForClass` (waits up to 15 seconds for a
+matching Hyprland window class before launch). When `icon` is empty, status
+output looks up `Icon=` in matching XDG `.desktop` entries. The popup and
+settings panel use `Quickshell.iconPath()` and fall back to a Nerd Font glyph.
+
+Profiles accept optional `preCommand` and `postCommand` argv arrays and
+`autoSwitchOnMonitor` (monitor connector such as `HDMI-A-1`). Root-level
+`preCommand`/`postCommand` work in simple non-profile configs. Hooks run as
+argument arrays without a shell.
+
+```bash
+GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
+LAUNCH=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/launch-setup
+
+# Capture currently mapped windows and their launch commands into a profile
+"$GEN" --snapshot-profile Work
+"$GEN" --config ~/my-launcher.json --snapshot-profile Work
+
+# Preview windows that teardown would close, then close matching windows
+"$LAUNCH" --profile Work --teardown --dry-run
+"$LAUNCH" --profile Work --teardown
+
+# Diagnose the config, generated rules, integration, tools and commands
+"$LAUNCH" --doctor --json
+"$LAUNCH" --doctor --fix
+```
+
+`--snapshot-profile` preserves an existing profile's icon and hooks and writes
+the updated JSON atomically after creating a timestamped backup. `--teardown`
+uses exact class/title selectors and validates each Hyprland window address
+before closing it. `--doctor --fix` repairs stale `workspace-launcher.lua`
+and adds the `require("hypr.workspace-launcher")` line atomically; it does not
+reload Hyprland.
+
+The service IPC target also exposes `launch`, `launchProfile PROFILE`,
+`teardown`, `teardownProfile PROFILE`, `switchProfile PROFILE`, `refreshStatus`,
+`togglePopup` and `doctor`:
+
+```bash
+omarchy-shell ltm.workspace-launcher switchProfile Work
+omarchy-shell ltm.workspace-launcher teardown
+omarchy-shell ltm.workspace-launcher refreshStatus
+```
+
+### Settings tools
+
+The Settings panel includes a three-second focused-window capture action that
+fills the app name, class, title selector, workspace, command and icon; profile
+snapshot controls; merge buttons for the `gaming`, `work` and `minimal`
+templates; and app up/down controls that reorder the 1–9 shortcuts. Its
+diagnostic section shows each `--doctor --json` check and offers **Fix now**
+when generated rules or the Hyprland require line need repair. Template merges,
+reordering and app edits retain the generator's timestamped backup and atomic
+write behavior.
 
 ### Named scenes (`scenes`)
 

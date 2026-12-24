@@ -152,6 +152,7 @@ BarWidget {
   property string profileStateName: ""
   property string pendingProfileWrite: ""
   property var appStatuses: ({})
+  property var appIcons: ({})
   property string configIcon: ""
   property bool popupOpen: false
   property bool statusRefreshPending: false
@@ -209,15 +210,17 @@ BarWidget {
   readonly property bool alertActive: root.alertHighlightEnabled && (root.configAlert || root.missingAlert || root.rulesAlert)
   readonly property int badgeTotal: root.svc ? root.svc.totalCount : (root.localStatusLoaded ? root.localTotalCount : 0)
   readonly property int badgeOpen: root.svc ? root.svc.openCount : (root.localStatusLoaded ? root.localOpenCount : 0)
-  readonly property bool badgeIncomplete: root.badgeTotal > 0 && root.badgeOpen < root.badgeTotal
+  readonly property int badgeLaunching: root.svc ? root.svc.launchingCount : (root.localStatusLoaded ? root.localStatusCount("launching") : 0)
+  readonly property int badgeProgressCount: Math.min(root.badgeTotal, root.badgeOpen + root.badgeLaunching)
+  readonly property bool badgeIncomplete: root.badgeTotal > 0 && root.badgeProgressCount < root.badgeTotal
   readonly property string badgeCountText: root.badgeMode === "Count" && !root.vertical && root.badgeTotal > 0
-    ? Commons.I18n.formatNumber(root.badgeOpen) + "/" + Commons.I18n.formatNumber(root.badgeTotal)
+    ? Commons.I18n.formatNumber(root.badgeProgressCount) + "/" + Commons.I18n.formatNumber(root.badgeTotal)
     : ""
   readonly property bool badgeHighlightActive: root.badgeMode === "Highlight" && root.badgeIncomplete
   readonly property bool badgeDotVisible: root.badgeMode === "Dot" && (root.badgeIncomplete || root.alertActive)
   readonly property int localOpenCount: root.localStatusCount("open")
   readonly property int setupTotalCount: root.badgeTotal > 0 ? root.badgeTotal : root.parsedApps.length
-  readonly property int setupMissingCount: Math.max(0, root.setupTotalCount - root.badgeOpen)
+  readonly property int setupMissingCount: Math.max(0, root.setupTotalCount - root.badgeProgressCount)
   readonly property int localTotalCount: root.localStatusLoaded ? Object.keys(root.appStatuses || {}).length : 0
   readonly property color urgentColor: root.bar ? root.bar.urgent : Commons.Color.urgent
   readonly property real badgeGap: Style.space(4)
@@ -353,7 +356,7 @@ BarWidget {
       : strings.t("tooltip.withApps").arg(names.join(", "))
     if (root.badgeTotal > 0) {
       base += " · " + strings.t("tooltip.liveCount")
-        .arg(Commons.I18n.formatNumber(root.badgeOpen))
+        .arg(Commons.I18n.formatNumber(root.badgeProgressCount))
         .arg(Commons.I18n.formatNumber(root.badgeTotal))
     }
     if (root.configAlert) base += " · " + strings.t("tooltip.alertConfig")
@@ -646,8 +649,7 @@ BarWidget {
     if (idx < 0 || idx >= apps.length) idx = 0
     var app = apps[idx]
     if (!app) return
-    root.popupOpen = false
-    root.launchApp(app.name)
+    root.activatePopupApp(app)
   }
 
   function launchPopupShortcut(position) {
@@ -656,8 +658,36 @@ BarWidget {
     if (idx < 0 || idx >= apps.length) return
     var app = apps[idx]
     if (!app) return
+    root.activatePopupApp(app)
+  }
+
+  function activatePopupApp(app) {
+    if (!app) return
+    if (root.statusFor(app.name) === "open") {
+      var workspace = String(app.workspace || "").trim()
+      if (workspace !== "") Quickshell.execDetached(["hyprctl", "dispatch", "workspace", workspace])
+      root.close()
+      return
+    }
     root.popupOpen = false
     root.launchApp(app.name)
+  }
+
+  function appIconSource(icon) {
+    var value = String(icon || "").trim()
+    if (!value) return ""
+    if (value.indexOf("file://") === 0) return value
+    if (value.charAt(0) === "/") return "file://" + encodeURI(value)
+    return Quickshell.iconPath(value, true)
+  }
+
+  function appIconFor(name) {
+    if (root.appIcons[String(name || "")]) return root.appIcons[String(name || "")]
+    var items = root.svc && Array.isArray(root.svc.items) ? root.svc.items : []
+    for (var i = 0; i < items.length; i++) {
+      if (items[i] && items[i].name === name && typeof items[i].icon === "string") return items[i].icon
+    }
+    return ""
   }
 
   function focusPopupSearch() {
@@ -775,6 +805,13 @@ BarWidget {
   function launchFromPopup() {
     root.popupOpen = false
     root.launchSetup(true)
+  }
+
+  function teardownSetup() {
+    if (!root.bar || root.badgeOpen < 1) return
+    root.popupOpen = false
+    root.bar.run(root.launcherCommand(["--teardown"]))
+    statusRefreshTimer.restart()
   }
 
   function relaunchApp(name) {
@@ -1385,6 +1422,7 @@ BarWidget {
   function applyStatus(raw) {
     var map = {}
     var warnings = {}
+    var icons = {}
     var text = String(raw || "[]")
     if (text.length > 262144) {
       root.appStatuses = map
@@ -1428,6 +1466,7 @@ BarWidget {
       var status = typeof item.status === "string" ? item.status : ""
       if (!name || allowed.indexOf(status) === -1) continue
       map[name] = status
+      if (typeof item.icon === "string" && item.icon !== "") icons[name] = item.icon
       var w = []
       if (Array.isArray(item.warnings)) {
         for (var j = 0; j < item.warnings.length; j++) {
@@ -1440,6 +1479,7 @@ BarWidget {
     }
     root.appStatuses = map
     root.appWarnings = warnings
+    root.appIcons = icons
     root.localStatusLoaded = true
     root.statusError = ""
     rulesFile.reload()
@@ -1781,7 +1821,7 @@ BarWidget {
     activeColor: root.alertActive ? root.urgentColor : Commons.Color.accent
     tooltipText: root.computedTooltip
     Accessible.role: Accessible.Button
-    Accessible.name: strings.t("tooltip.liveCount").arg(Commons.I18n.formatNumber(root.badgeOpen)).arg(Commons.I18n.formatNumber(root.badgeTotal))
+    Accessible.name: strings.t("tooltip.liveCount").arg(Commons.I18n.formatNumber(root.badgeProgressCount)).arg(Commons.I18n.formatNumber(root.badgeTotal))
     Accessible.description: root.computedTooltip
     onPressed: function(mouseButton) {
       root.handleBarPress(mouseButton)
@@ -1832,6 +1872,8 @@ BarWidget {
   Edge {
     id: edgeDetector
     readonly property var barWindow: button.QsWindow.window
+    statusText: Commons.I18n.formatNumber(root.badgeProgressCount) + "/" + Commons.I18n.formatNumber(root.badgeTotal)
+    statusColor: root.badgeIncomplete ? Commons.Color.accent : "#4ADE80"
     screen: barWindow ? barWindow.screen : null
     visible: root.edgeGestureEnabled && barWindow !== null && root.bar !== null && root.bar.position !== "right"
     onReached: if (!root.popupOpen && root.edgeGestureEnabled) {
@@ -2554,7 +2596,7 @@ BarWidget {
             Keys.onPressed: function(event) {
               if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                 root.popupSelectedIndex = appRow.index
-                root.launchApp(appRow.modelData.name)
+                root.activatePopupApp(appRow.modelData)
                 event.accepted = true
               }
             }
@@ -2605,7 +2647,7 @@ BarWidget {
                 if (wasDragging) {
                   if (target > 0) root.moveAppToWorkspace(appRow.index, target)
                 } else if (wasPressed) {
-                  root.launchApp(appRow.modelData.name)
+                  root.activatePopupApp(appRow.modelData)
                 }
               }
               onCanceled: root.cancelPopupDrag()
@@ -2637,8 +2679,32 @@ BarWidget {
                   horizontalAlignment: Text.AlignHCenter
                 }
 
+                Image {
+                  id: appRowIcon
+                  source: root.appIconSource(appRow.modelData.icon || root.appIconFor(appRow.modelData.name))
+                  sourceSize.width: Style.space(18)
+                  sourceSize.height: Style.space(18)
+                  width: Style.space(18)
+                  height: Style.space(18)
+                  fillMode: Image.PreserveAspectFit
+                  asynchronous: true
+                  visible: status === Image.Ready
+                }
+
                 Text {
-                  width: Math.max(0, parent.width - Style.space(18) - Style.space(46) - Style.space(76) - appActions.width - parent.spacing * 4)
+                  visible: appRowIcon.status !== Image.Ready
+                  width: Style.space(18)
+                  textFormat: Text.PlainText
+                  text: "󰀻"
+                  color: Commons.Color.popups.text
+                  opacity: 0.6
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                  horizontalAlignment: Text.AlignHCenter
+                }
+
+                Text {
+                  width: Math.max(0, parent.width - Style.space(36) - Style.space(46) - Style.space(76) - appActions.width - parent.spacing * 5)
                   elide: Text.ElideRight
                   textFormat: Text.PlainText
                   text: appRow.modelData.name
@@ -2876,6 +2942,38 @@ BarWidget {
         }
 
         Rectangle {
+          visible: root.parsedApps.length > 0 && root.badgeOpen > 0
+          width: parent.width
+          height: Style.space(25)
+          radius: Style.space(5)
+          color: Style.normalFillFor(Commons.Color.urgent, Commons.Color.urgent)
+          activeFocusOnTab: visible
+          Accessible.role: Accessible.Button
+          Accessible.name: strings.t("popup.teardown")
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+              root.teardownSetup()
+              event.accepted = true
+            }
+          }
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: strings.t("popup.teardown")
+            color: Commons.Color.urgent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.teardownSetup()
+          }
+        }
+
+        Rectangle {
           visible: root.parsedApps.length > 0
           width: parent.width
           height: Style.space(32)
@@ -2884,7 +2982,9 @@ BarWidget {
           Accessible.role: Accessible.Button
           Accessible.name: root.setupMissingCount > 0
             ? strings.t("popup.launchCount").arg(root.setupMissingCount)
-            : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount)
+            : (root.badgeLaunching > 0
+              ? strings.t("popup.setupStarting").arg(root.badgeProgressCount).arg(root.setupTotalCount)
+              : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount))
           Accessible.description: Accessible.name
           color: root.setupMissingCount > 0
             ? (launchArea.containsMouse ? Commons.Color.accent : Style.selectedFillFor(Commons.Color.popups.text, Commons.Color.accent))
@@ -2900,7 +3000,9 @@ BarWidget {
             textFormat: Text.PlainText
             text: root.setupMissingCount > 0
               ? strings.t("popup.launchCount").arg(root.setupMissingCount)
-              : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount)
+              : (root.badgeLaunching > 0
+                ? strings.t("popup.setupStarting").arg(root.badgeProgressCount).arg(root.setupTotalCount)
+                : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount))
             color: root.setupMissingCount > 0 ? Commons.Color.popups.text : Commons.Color.muted
             font.family: Style.font.family
             font.pixelSize: Style.font.body

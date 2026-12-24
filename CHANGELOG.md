@@ -13,24 +13,45 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
-- **Future 11 — Popup visual polish and setup status**
-  - Expanded the app popup to `Style.space(380)`, moved status refresh and
-    settings into compact icon buttons in the title row, and left one full-width
-    setup action in the footer. Removed the redundant launch instruction from
-    the app list and retained the compact keyboard hint beneath search.
-  - Added visible 1–9 row indexes and fixed-width columns for app names,
-    workspaces and status labels. Row actions reveal on hover or keyboard
-    selection, reserve their column, and mark removal with an alert color.
-  - Status dots now distinguish open, launching, closed and missing states;
-    the footer reports the number of apps to launch or shows the completed
-    setup count. Added matching translated strings in English, Spanish and
-    Brazilian Portuguese and a test for catalog key parity and popup hooks.
-
-### Changed
-
 ### Changed
 
 ### Fixed
+
+## [1.6.0] - 2026-12-24
+
+### Added
+
+- **Session orchestration and live Hyprland state:** added `--snapshot-profile`,
+  `--teardown`, `delaySeconds`, `waitForClass`, argv-only `preCommand` and
+  `postCommand` hooks, `autoSwitchOnMonitor`, `--doctor --json` and safe
+  `--doctor --fix` repairs with atomic writes and timestamped backups.
+- **Hyprland event listener and IPC:** the shared service subscribes to the
+  `.socket2.sock` open/close/move/monitor events and refreshes status with a
+  short debounce. Added IPC actions for launch, teardown, profile switching,
+  status refresh, popup toggle and diagnostics; periodic status polling was
+  removed.
+- **Popup and bar polish:** added XDG app icons with a Nerd Font fallback,
+  live `open + starting` progress, direct workspace focus for already-open
+  apps, and a compact teardown action. `Edge.qml` now shows a small status
+  count while the pointer is held at the edge.
+- **Settings panel tools:** added a 3-second focused-window capture flow,
+  current-window profile snapshots, safe template merging, app reordering and
+  a live doctor report with a repair action for generated Hyprland rules.
+- Added localized labels and status text in English, Spanish and Brazilian
+  Portuguese; tightened tests for icon status, text parity and all four QML
+  files. Updated the README for session flags, JSON fields, IPC and the new
+  Settings tools.
+
+### Changed
+
+- Bumped the plugin version to `1.6.0`; existing config schema version remains
+  `1` and new app/profile fields are optional.
+
+### Fixed
+
+- Selecting an open app now focuses its configured workspace instead of
+  launching another instance; launching apps contribute to the live bar
+  progress until their windows open.
 
 ## [1.5.0] - 2026-12-24
 
@@ -641,7 +662,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.2.0...v1.3.0

@@ -268,6 +268,7 @@ def parse_desktop_file(path: Path, desktop_id: str) -> dict | None:
         "class": class_name,
         "classSource": class_source,
         "desktopId": desktop_id,
+        "icon": clean_desktop_text(section.get("Icon", ""))[:256],
     }
 
 
@@ -396,6 +397,11 @@ def snapshot_profile(config_path: Path, profile_name: str) -> int:
             "name": clean_string(app_name), "command": command[:MAX_ARGS],
             "class": normalize_class_value(cls), "workspace": workspace["id"],
         }
+        desktop_match = next((item for item in desktops if cls.lower() in {
+            str(item.get("class", "")).lower(), str(item.get("desktopId", "")).lower()
+        }), None)
+        if desktop_match and desktop_match.get("icon"):
+            entry["icon"] = desktop_match["icon"]
         if title and by_class.get(cls, 0) > 1:
             entry["matchTitle"] = normalize_match_title(title)
         key = (entry["class"], str(entry["workspace"]), entry.get("matchTitle", ""))
@@ -453,6 +459,85 @@ def fix_doctor(config_path: Path) -> list[str]:
         atomic_write_with_backup(hyprland_path, old + suffix + 'require("hypr.workspace-launcher")\n')
         fixed.append(str(hyprland_path))
     return fixed
+
+
+def capture_active_window() -> int:
+    result = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True, timeout=5, check=False)
+    if result.returncode != 0:
+        raise ValueError("could not read the active Hyprland window")
+    client = json.loads(result.stdout)
+    if not isinstance(client, dict) or client.get("mapped") is not True:
+        raise ValueError("the active window is not mapped")
+    cls = normalize_class_value(client.get("class"))
+    workspace = client.get("workspace")
+    if not cls or not isinstance(workspace, dict) or not isinstance(workspace.get("id"), int) or workspace["id"] < 1:
+        raise ValueError("the active window has no valid class or workspace")
+    desktops = discover_apps()
+    command = snapshot_command(client.get("pid"), client, desktops)
+    if not command:
+        raise ValueError("could not resolve a launch command for the active window")
+    desktop = next((item for item in desktops if cls.lower() in {str(item.get("class", "")).lower(), str(item.get("desktopId", "")).lower()}), {})
+    entry = {"name": desktop.get("name") or clean_string(client.get("title")) or cls,
+             "command": command, "class": cls, "workspace": workspace["id"]}
+    if client.get("title"):
+        entry["matchTitle"] = normalize_match_title(client["title"])
+    if desktop.get("icon"):
+        entry["icon"] = desktop["icon"]
+    if desktop.get("desktopId"):
+        entry["desktopId"] = desktop["desktopId"]
+    print(json.dumps(entry, ensure_ascii=False))
+    return 0
+
+
+def reorder_app(config_path: Path, profile_name: str | None, index: int, direction: str) -> None:
+    data = load_json_config_file(config_path)
+    apps = resolve_editable_apps(data, profile_name)
+    source = index - 1
+    target = source + (-1 if direction == "up" else 1)
+    if source < 0 or source >= len(apps) or target < 0 or target >= len(apps):
+        raise ValueError("app cannot be moved farther in that direction")
+    apps[source], apps[target] = apps[target], apps[source]
+    validate_full_config(data)
+    write_config_destination(config_path, data, True)
+
+
+def merge_template(config_path: Path, profile_name: str | None, template_name: str) -> None:
+    name = template_name.strip().lower()
+    if name not in {"gaming", "work", "minimal"}:
+        raise ValueError("unknown template")
+    template_path = Path(__file__).resolve().parent.parent / "examples" / "templates" / (name + ".json")
+    template = load_json_config_file(template_path)
+    if not config_path.is_file():
+        raise FileNotFoundError(str(config_path))
+    data = load_json_config_file(config_path)
+    incoming = template.get("apps", []) if isinstance(template, dict) else []
+    profiles = parse_profiles(data)
+    if profiles:
+        selected_name = strict_profile_name(profile_name) or strict_profile_name(data.get("defaultProfile")) or profiles[0]["name"]
+        target = next((item for item in data["profiles"] if isinstance(item, dict) and strict_profile_name(item.get("name")) == selected_name), None)
+        if target is None:
+            raise ValueError("profile not found")
+        apps = target.get("apps")
+    else:
+        if profile_name:
+            raise ValueError("profile not found")
+        apps = data.get("apps")
+    if not isinstance(apps, list):
+        raise ValueError("target app list is invalid")
+    existing = {str(item.get("class", "")).lower() or str(item.get("name", "")).lower() for item in apps if isinstance(item, dict)}
+    used_workspaces = {str(item.get("workspace", "")) for item in apps if isinstance(item, dict)}
+    numeric_workspace = max([int(value) for value in used_workspaces if value.isdigit()] or [0])
+    for item in incoming:
+        app = parse_init_app(item)
+        key = str((app or {}).get("class", "")).lower() or str((app or {}).get("name", "")).lower()
+        if app and key not in existing and len(apps) < MAX_APPS:
+            if str(app.get("workspace", "")) in used_workspaces:
+                numeric_workspace += 1
+                app["workspace"] = numeric_workspace
+            used_workspaces.add(str(app.get("workspace", "")))
+            apps.append(app)
+            existing.add(key)
+    write_config_destination(config_path, data, True)
 
 
 def discovery_match_keys(app: dict) -> set[str]:
@@ -755,6 +840,12 @@ def parse_init_app(entry: object) -> dict | None:
         "class": win_class,
         "workspace": workspace,
     }
+    icon = clean_string(entry.get("icon"), 256)
+    desktop_id = clean_string(entry.get("desktopId"), 256)
+    if icon:
+        app["icon"] = icon
+    if desktop_id:
+        app["desktopId"] = desktop_id
     if class_aliases:
         app["classAliases"] = class_aliases
     if initial_class:
@@ -1649,6 +1740,8 @@ APP_PATCH_KEYS = {
     "titleAliases",
     "enforceWorkspace",
     "enforceTimeoutSeconds",
+    "icon",
+    "desktopId",
 }
 
 CONFIG_PATCH_KEYS = {
@@ -1741,6 +1834,15 @@ def normalize_app_patch(patch: object) -> dict:
             if not value:
                 raise ValueError("'process' must be a non-empty string")
             out["process"] = value
+    for field in ("icon", "desktopId"):
+        if field in patch:
+            raw = patch.get(field)
+            if raw is None or raw == "":
+                out[field] = ""
+            elif not isinstance(raw, str) or not clean_string(raw, 256):
+                raise ValueError(f"'{field}' must be a non-empty string up to 256 characters")
+            else:
+                out[field] = clean_string(raw, 256)
     if "matchTitle" in patch:
         raw = patch.get("matchTitle")
         if raw is None or raw == "":
@@ -2401,6 +2503,10 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to workspace-launcher.json")
     parser.add_argument("--profile", default=None, help="Generate rules only for this configured profile")
     parser.add_argument("--snapshot-profile", default=None, metavar="NAME", help="Snapshot mapped Hyprland windows into a profile")
+    parser.add_argument("--capture-window", action="store_true", help="Print a validated app entry for the active window")
+    parser.add_argument("--merge-template", choices=["gaming", "work", "minimal"], default=None, help="Merge a bundled template into the current app list")
+    parser.add_argument("--move-app", type=int, default=None, metavar="INDEX", help="Move an app up or down in its app list")
+    parser.add_argument("--direction", choices=["up", "down"], default=None, help="Direction for --move-app")
     parser.add_argument(
         "--write",
         nargs="?",
@@ -2545,6 +2651,20 @@ def main() -> int:
                     args.remove_app is not None, args.migrate, args.export is not None)):
                 raise ValueError("--snapshot-profile cannot be combined with other actions")
             return snapshot_profile(args.config.expanduser(), args.snapshot_profile)
+        if args.capture_window:
+            return capture_active_window()
+        if args.merge_template is not None:
+            merge_template(args.config.expanduser(), args.profile, args.merge_template)
+            print(json.dumps({"merged": args.merge_template}))
+            return 0
+        if args.move_app is not None:
+            if args.direction is None:
+                raise ValueError("--move-app requires --direction")
+            reorder_app(args.config.expanduser(), args.profile, args.move_app, args.direction)
+            print(json.dumps({"moved": args.move_app, "direction": args.direction}))
+            return 0
+        if args.direction is not None:
+            raise ValueError("--direction requires --move-app")
         if args.support_report is not None:
             conflicting = (
                 args.init is not None

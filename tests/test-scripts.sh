@@ -1943,7 +1943,7 @@ grep -Fq 'missingAlert' "$ROOT/BarWidget.qml"
 grep -Fq 'rulesAlert' "$ROOT/BarWidget.qml"
 grep -Fq 'id: badgeCountButton' "$ROOT/BarWidget.qml"
 grep -Fq 'id: liveDot' "$ROOT/BarWidget.qml"
-grep -Fq 'Commons.I18n.formatNumber(root.badgeOpen)' "$ROOT/BarWidget.qml"
+grep -Fq 'Commons.I18n.formatNumber(root.badgeProgressCount)' "$ROOT/BarWidget.qml"
 grep -Fq 'readonly property bool configAlert' "$ROOT/BarWidget.qml"
 grep -Fq 'localStatusLoaded' "$ROOT/BarWidget.qml"
 grep -Fq 'localRulesPresent' "$ROOT/BarWidget.qml"
@@ -2495,12 +2495,11 @@ grep -Fq 'Accessible.name: strings.t("settings.selectProfile")' "$ROOT/Settings.
 grep -Fq 'PanelToolTip {' "$ROOT/Settings.qml"
 grep -Fq 'activeFocusOnTab: true' "$ROOT/Settings.qml"
 grep -Fq 'tooltipText: text' "$ROOT/Settings.qml"
-BAR_TEXT_COUNT="$(grep -c 'Text {' "$ROOT/BarWidget.qml")"
-BAR_PLAIN_COUNT="$(grep -c 'textFormat: Text.PlainText' "$ROOT/BarWidget.qml")"
-test "$BAR_TEXT_COUNT" -eq "$BAR_PLAIN_COUNT"
-SETTINGS_TEXT_COUNT="$(grep -c 'Text {' "$ROOT/Settings.qml")"
-SETTINGS_PLAIN_COUNT="$(grep -c 'textFormat: Text.PlainText' "$ROOT/Settings.qml")"
-test "$SETTINGS_TEXT_COUNT" -eq "$SETTINGS_PLAIN_COUNT"
+for QML_FILE in "$ROOT"/*.qml; do
+  QML_TEXT_COUNT="$(grep -c 'Text {' "$QML_FILE" || true)"
+  QML_PLAIN_COUNT="$(grep -c 'textFormat: Text.PlainText' "$QML_FILE" || true)"
+  test "$QML_TEXT_COUNT" -eq "$QML_PLAIN_COUNT"
+done
 grep -Fq 'Future 10' "$ROOT/CHANGELOG.md"
 grep -Fq -- '- [x] 10. Accessibility (focus, keyboard navigation, screen reader)' "$ROOT/CHANGELOG.md"
 grep -Fq '### Accessibility' "$ROOT/README.md"
@@ -2575,7 +2574,7 @@ grep -Fq 'return "#4ADE80"' "$ROOT/BarWidget.qml"
 grep -Fq 'return "#FBBF24"' "$ROOT/BarWidget.qml"
 grep -Fq 'return "#F87171"' "$ROOT/BarWidget.qml"
 grep -Fq 'strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount)' "$ROOT/BarWidget.qml"
-grep -Fq 'Future 11' "$ROOT/CHANGELOG.md"
+grep -Fq '[1.6.0] - ' "$ROOT/CHANGELOG.md"
 
 echo "40) Test session orchestration, snapshot, teardown, hooks, doctor fix and service IPC"
 SESSION_CFG="$TMP/session-config"
@@ -2633,7 +2632,7 @@ printf 'old rules\n' >"$SESSION_XDG/hypr/workspace-launcher.lua"
 printf 'return {}\n' >"$SESSION_XDG/hypr/hyprland.lua"
 DOCTOR_BEFORE="$(XDG_CONFIG_HOME="$SESSION_XDG" "$GEN" --config "$DOCTOR_CFG" --doctor --json)"
 jq -e '.checks[] | select(.name == "rules:file" and .status == "warning")' <<<"$DOCTOR_BEFORE" >/dev/null
-DOCTOR_AFTER="$(XDG_CONFIG_HOME="$SESSION_XDG" "$LAUNCH" --config "$DOCTOR_CFG" --doctor --fix)"
+DOCTOR_AFTER="$(XDG_CONFIG_HOME="$SESSION_XDG" "$LAUNCH" --config "$DOCTOR_CFG" --doctor --json --fix)"
 jq -e '.ok == true and (.fixed | length == 2)' <<<"$DOCTOR_AFTER" >/dev/null
 grep -Fq 'require("hypr.workspace-launcher")' "$SESSION_XDG/hypr/hyprland.lua"
 test "$(find "$SESSION_XDG/hypr" -name 'workspace-launcher.lua.bak.*' | wc -l)" -eq 1
@@ -2650,5 +2649,52 @@ grep -Fq 'function teardown(): void' "$ROOT/Service.qml"
 grep -Fq 'function refreshStatus(): void' "$ROOT/Service.qml"
 grep -Fq 'function subscribeActions(listener)' "$ROOT/ServiceLink.js"
 grep -Fq 'function notifyAction(action, payload)' "$ROOT/ServiceLink.js"
+
+echo "41) Test app icon status, focused-window capture, templates, reorder and Etapa 2 UI"
+ICON_CFG="$TMP/icons.json"
+cat >"$ICON_CFG" <<'EOF'
+{"notify":false,"apps":[{"name":"Icon App","command":["/bin/true"],"class":"icon.App","workspace":1,"icon":"utilities-terminal"}]}
+EOF
+ICON_STATUS="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$ICON_CFG" --status)"
+jq -e '.[0].icon == "utilities-terminal"' <<<"$ICON_STATUS" >/dev/null
+cat >"$DESK_DATA_HOME/applications/icon-app.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Icon App
+Exec=/bin/true
+StartupWMClass=icon.App
+Icon=accessories-calculator
+EOF
+cat >"$TMP/icon-discovery.json" <<'EOF'
+{"notify":false,"apps":[{"name":"Icon App","command":["/bin/true"],"class":"icon.App","workspace":1}]}
+EOF
+ICON_DISCOVERY_STATUS="$(HOME="$DESK_HOME" XDG_DATA_HOME="$DESK_DATA_HOME" XDG_DATA_DIRS="$DESK_DATA_DIR" MOCK_CLIENTS='[]' "$LAUNCH" --config "$TMP/icon-discovery.json" --status)"
+jq -e '.[0].icon == "accessories-calculator"' <<<"$ICON_DISCOVERY_STATUS" >/dev/null
+
+ORDER_CFG="$TMP/order.json"
+cat >"$ORDER_CFG" <<'EOF'
+{"notify":false,"apps":[{"name":"First","command":["/bin/true"],"class":"first.App","workspace":1},{"name":"Second","command":["/bin/true"],"class":"second.App","workspace":2}]}
+EOF
+"$GEN" --config "$ORDER_CFG" --move-app 2 --direction up >/dev/null
+jq -e '.apps[0].name == "Second" and .apps[1].name == "First"' "$ORDER_CFG" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'order.json.bak.*' | wc -l)" -eq 1
+"$GEN" --config "$ORDER_CFG" --merge-template minimal >/dev/null
+jq -e '.apps | length == 4' "$ORDER_CFG" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'order.json.bak.*' | wc -l)" -eq 2
+
+python3 -c 'import time; time.sleep(30)' &
+CAPTURE_PID=$!
+CAPTURED="$(MOCK_CLIENTS="{\"address\":\"0x123abc\",\"pid\":$CAPTURE_PID,\"mapped\":true,\"class\":\"capture.App\",\"title\":\"Capture title\",\"workspace\":{\"id\":6,\"name\":\"6\"}}" "$GEN" --capture-window)"
+kill "$CAPTURE_PID" 2>/dev/null || true
+wait "$CAPTURE_PID" 2>/dev/null || true
+jq -e '.class == "capture.App" and .workspace == 6 and .matchTitle == "Capture title" and (.command | length > 0)' <<<"$CAPTURED" >/dev/null
+
+grep -Fq 'function activatePopupApp(app)' "$ROOT/BarWidget.qml"
+grep -Fq 'Quickshell.iconPath(value, true)' "$ROOT/BarWidget.qml"
+grep -Fq 'function startSnapshotProfile()' "$ROOT/Settings.qml"
+grep -Fq 'function runDoctor(fix)' "$ROOT/Settings.qml"
+grep -Fq 'settings.mergeTemplate' "$ROOT/Settings.qml"
+grep -Fq 'settings.captureWindow' "$ROOT/Settings.qml"
+grep -Fq 'statusText:' "$ROOT/BarWidget.qml"
 
 echo "All tests passed."

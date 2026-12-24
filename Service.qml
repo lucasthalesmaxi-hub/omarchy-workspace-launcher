@@ -237,6 +237,7 @@ Item {
         name: name,
         status: status,
         workspace: typeof item.workspace === "string" ? item.workspace.slice(0, 64) : "",
+        icon: typeof item.icon === "string" ? item.icon.slice(0, 256) : "",
         warnings: listWarnings
       })
     }

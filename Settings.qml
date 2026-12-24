@@ -4,6 +4,7 @@ import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
+import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -30,6 +31,7 @@ Item {
     return path.replace(/\/+$/, "")
   }
   readonly property string generatorScript: root.pluginDir + "/bin/generate-hypr-rules"
+  readonly property string launcherScript: root.pluginDir + "/bin/launch-setup"
   readonly property string homeDir: Quickshell.env("HOME") || ""
   readonly property string configHome: {
     var xdg = String(Quickshell.env("XDG_CONFIG_HOME") || "").trim()
@@ -62,6 +64,16 @@ Item {
   property string editWorkspace: ""
   property string editClass: ""
   property string editMatchTitle: ""
+  property string editIcon: ""
+  property string snapshotProfileName: ""
+  property int captureCountdown: 0
+  property var doctorReport: null
+  property string operationMode: ""
+  property string operationStdout: ""
+  property string operationStderr: ""
+  property int operationExit: -1
+  property bool operationStdoutDone: false
+  property bool operationStderrDone: false
   property int removeConfirmIndex: 0
   property string generalIcon: ""
   property bool generalNotify: true
@@ -121,7 +133,8 @@ Item {
         name: typeof entry.name === "string" ? entry.name : "",
         workspace: entry.workspace !== undefined && entry.workspace !== null ? String(entry.workspace) : "",
         winClass: typeof entry["class"] === "string" ? entry["class"] : "",
-        matchTitle: typeof entry.matchTitle === "string" ? entry.matchTitle : ""
+        matchTitle: typeof entry.matchTitle === "string" ? entry.matchTitle : "",
+        icon: typeof entry.icon === "string" ? entry.icon : root.iconForName(entry.name)
       })
     }
     return out
@@ -223,6 +236,22 @@ Item {
     return app ? app.name : ""
   }
 
+  function iconForName(name) {
+    var items = root.service && Array.isArray(root.service.items) ? root.service.items : []
+    for (var i = 0; i < items.length; i++) {
+      if (items[i] && items[i].name === name && typeof items[i].icon === "string") return items[i].icon
+    }
+    return ""
+  }
+
+  function iconSource(icon) {
+    var value = String(icon || "").trim()
+    if (!value) return ""
+    if (value.indexOf("file://") === 0) return value
+    if (value.charAt(0) === "/") return "file://" + encodeURI(value)
+    return Quickshell.iconPath(value, true)
+  }
+
   function startEditApp(index) {
     if (root.mutationSaving) return
     var app = root.appByIndex(index)
@@ -233,6 +262,7 @@ Item {
     root.editWorkspace = app.workspace
     root.editClass = app.winClass
     root.editMatchTitle = app.matchTitle
+    root.editIcon = app.icon
     root.mutationError = ""
   }
 
@@ -242,6 +272,7 @@ Item {
     root.editWorkspace = ""
     root.editClass = ""
     root.editMatchTitle = ""
+    root.editIcon = ""
   }
 
   function requestRemoveApp(index) {
@@ -319,6 +350,7 @@ Item {
       workspace: wsVal,
       "class": String(root.editClass || "").trim()
     }
+    if (String(root.editIcon || "").trim() !== "" || app.icon !== "") patch.icon = String(root.editIcon || "").trim()
     if (matchTitle !== "" || app.matchTitle !== "") patch.matchTitle = matchTitle
     root.startMutation("update", root.editingIndex, JSON.stringify(patch) + "\n")
   }
@@ -378,6 +410,84 @@ Item {
     root.mutationError = ""
     configFile.reload()
     if (root.service && typeof root.service.refresh === "function") root.service.refresh()
+  }
+
+  function runOperation(mode, extraArgs, useLauncher) {
+    if (operationProcess.running) return
+    root.operationMode = mode
+    root.operationStdout = ""
+    root.operationStderr = ""
+    root.operationExit = -1
+    root.operationStdoutDone = false
+    root.operationStderrDone = false
+    var command = [useLauncher ? root.launcherScript : root.generatorScript, "--config", root.configPath]
+    if (root.rawProfiles.length > 0 && root.selectedProfile !== "") command.push("--profile", root.selectedProfile)
+    for (var i = 0; i < extraArgs.length; i++) command.push(extraArgs[i])
+    operationProcess.command = command
+    operationProcess.running = true
+  }
+
+  function beginCapture() {
+    if (root.editingIndex < 1 || root.mutationSaving) return
+    root.captureCountdown = 3
+    captureTimer.restart()
+  }
+
+  function startSnapshotProfile() {
+    var name = String(root.snapshotProfileName || "").trim()
+    if (name === "") return
+    root.runOperation("snapshot", ["--snapshot-profile", name], false)
+  }
+
+  function mergeTemplate(name) {
+    root.runOperation("template", ["--merge-template", name], false)
+  }
+
+  function runDoctor(fix) {
+    root.runOperation("doctor", ["--doctor", "--json"].concat(fix ? ["--fix"] : []), true)
+  }
+
+  function moveApp(index, direction) {
+    root.runOperation("move", ["--move-app", String(index), "--direction", direction], false)
+  }
+
+  function doctorNeedsFix() {
+    var checks = root.doctorReport && Array.isArray(root.doctorReport.checks) ? root.doctorReport.checks : []
+    for (var i = 0; i < checks.length; i++) {
+      if (checks[i] && checks[i].status === "warning" && (checks[i].name === "rules:file" || checks[i].name === "rules:loaded")) return true
+    }
+    return false
+  }
+
+  function finishOperation() {
+    if (root.operationExit < 0 || !root.operationStdoutDone || !root.operationStderrDone) return
+    var mode = root.operationMode
+    if (root.operationExit !== 0) {
+      root.mutationError = root.operationStderr.trim().slice(0, 240) || strings.t("settings.operationError")
+      return
+    }
+    if (mode === "capture") {
+      try {
+        var captured = JSON.parse(root.operationStdout)
+        root.editName = String(captured.name || "")
+        root.editClass = String(captured.class || "")
+        root.editMatchTitle = String(captured.matchTitle || "")
+        root.editWorkspace = String(captured.workspace || "")
+        root.editIcon = String(captured.icon || "")
+      } catch (e) { root.mutationError = strings.t("settings.captureError") }
+    } else if (mode === "doctor") {
+      try { root.doctorReport = JSON.parse(root.operationStdout) }
+      catch (e) { root.doctorReport = null }
+    } else if (mode === "snapshot") {
+      root.notice = strings.t("settings.snapshotSaved")
+    } else {
+      root.notice = mode === "template" ? strings.t("settings.templateMerged") : strings.t("settings.saved")
+    }
+    if (mode !== "doctor" && mode !== "capture") {
+      configFile.reload()
+      if (root.service && typeof root.service.refresh === "function") root.service.refresh()
+      noticeTimer.restart()
+    }
   }
 
   function requestWizard() {
@@ -451,6 +561,44 @@ Item {
     onFileChanged: reload()
     onLoaded: root.parseConfig(text())
     onLoadFailed: root.onConfigLoadFailed()
+  }
+
+  Process {
+    id: operationProcess
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.operationStdout = text
+        root.operationStdoutDone = true
+        root.finishOperation()
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.operationStderr = text
+        root.operationStderrDone = true
+        root.finishOperation()
+      }
+    }
+    onExited: function(code) {
+      root.operationExit = code
+      root.finishOperation()
+    }
+  }
+
+  Timer {
+    id: captureTimer
+    interval: 1000
+    repeat: true
+    onTriggered: {
+      root.captureCountdown -= 1
+      if (root.captureCountdown <= 0) {
+        captureTimer.stop()
+        root.captureCountdown = 0
+        root.runOperation("capture", ["--capture-window"], false)
+      }
+    }
   }
 
   Process {
@@ -821,6 +969,29 @@ Item {
                         anchors.rightMargin: Style.space(4)
                         spacing: Style.space(6)
 
+                        Image {
+                          id: settingsAppIcon
+                          source: root.iconSource(appRow.modelData.icon)
+                          sourceSize.width: Style.space(18)
+                          sourceSize.height: Style.space(18)
+                          Layout.preferredWidth: Style.space(18)
+                          Layout.preferredHeight: Style.space(18)
+                          fillMode: Image.PreserveAspectFit
+                          asynchronous: true
+                        }
+
+                        Text {
+                          visible: settingsAppIcon.status !== Image.Ready
+                          Layout.preferredWidth: Style.space(18)
+                          horizontalAlignment: Text.AlignHCenter
+                          textFormat: Text.PlainText
+                          text: "󰀻"
+                          color: Commons.Color.popups.text
+                          opacity: 0.6
+                          font.family: Style.font.family
+                          font.pixelSize: Style.font.body
+                        }
+
                         Text {
                           Layout.fillWidth: true
                           textFormat: Text.PlainText
@@ -851,6 +1022,32 @@ Item {
                           opacity: 0.58
                           font.family: Style.font.family
                           font.pixelSize: Style.font.caption
+                        }
+
+                        PanelActionButton {
+                          iconText: "↑"
+                          size: Style.space(22)
+                          enabled: !root.mutationSaving && appRow.modelData.index > 1
+                          focusable: enabled
+                          foreground: Commons.Color.popups.text
+                          hoverColor: Commons.Color.accent
+                          tooltipText: strings.t("settings.moveUp")
+                          Accessible.role: Accessible.Button
+                          Accessible.name: strings.t("settings.moveUp")
+                          onClicked: root.moveApp(appRow.modelData.index, "up")
+                        }
+
+                        PanelActionButton {
+                          iconText: "↓"
+                          size: Style.space(22)
+                          enabled: !root.mutationSaving && appRow.modelData.index < root.appRows.length
+                          focusable: enabled
+                          foreground: Commons.Color.popups.text
+                          hoverColor: Commons.Color.accent
+                          tooltipText: strings.t("settings.moveDown")
+                          Accessible.role: Accessible.Button
+                          Accessible.name: strings.t("settings.moveDown")
+                          onClicked: root.moveApp(appRow.modelData.index, "down")
                         }
 
                         PanelActionButton {
@@ -959,6 +1156,34 @@ Item {
                       onTextChanged: if (text !== root.editMatchTitle) root.editMatchTitle = text
                     }
 
+                    TextField {
+                      Accessible.name: strings.t("settings.appIcon")
+                      Layout.fillWidth: true
+                      placeholderText: strings.t("settings.appIcon")
+                      text: root.editIcon
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      verticalPadding: Style.space(4)
+                      onTextChanged: if (text !== root.editIcon) root.editIcon = text
+                    }
+
+                    Button {
+                      Accessible.role: Accessible.Button
+                      Accessible.name: root.captureCountdown > 0
+                        ? strings.t("settings.captureCountdown").arg(root.captureCountdown)
+                        : strings.t("settings.captureWindow")
+                      text: Accessible.name
+                      tooltipText: text
+                      enabled: root.captureCountdown === 0 && !operationProcess.running
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.bodySmall
+                      onClicked: root.beginCapture()
+                    }
+
                     RowLayout {
                       spacing: Style.space(6)
 
@@ -1060,6 +1285,125 @@ Item {
                   Layout.fillWidth: true
                   implicitHeight: 1
                   color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.14)
+                }
+
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Text {
+                    textFormat: Text.PlainText
+                    text: strings.t("settings.tools")
+                    color: Commons.Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    TextField {
+                      Layout.fillWidth: true
+                      Accessible.name: strings.t("settings.snapshotProfile")
+                      placeholderText: strings.t("settings.snapshotProfile")
+                      text: root.snapshotProfileName
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.bodySmall
+                      onTextChanged: root.snapshotProfileName = text
+                    }
+                    Button {
+                      text: strings.t("settings.snapshotProfile")
+                      Accessible.name: text
+                      tooltipText: text
+                      enabled: root.snapshotProfileName.trim() !== "" && !operationProcess.running
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.bodySmall
+                      onClicked: root.startSnapshotProfile()
+                    }
+                  }
+
+                  Flow {
+                    Layout.fillWidth: true
+                    spacing: Style.space(4)
+                    Button {
+                      text: strings.t("settings.mergeTemplate").arg("gaming")
+                      Accessible.name: text
+                      tooltipText: text
+                      enabled: !operationProcess.running
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.mergeTemplate("gaming")
+                    }
+                    Button {
+                      text: strings.t("settings.mergeTemplate").arg("work")
+                      Accessible.name: text
+                      tooltipText: text
+                      enabled: !operationProcess.running
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.mergeTemplate("work")
+                    }
+                    Button {
+                      text: strings.t("settings.mergeTemplate").arg("minimal")
+                      Accessible.name: text
+                      tooltipText: text
+                      enabled: !operationProcess.running
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.mergeTemplate("minimal")
+                    }
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    Button {
+                      text: strings.t("settings.runDoctor")
+                      Accessible.name: text
+                      tooltipText: text
+                      enabled: !operationProcess.running
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.bodySmall
+                      onClicked: root.runDoctor(false)
+                    }
+                    Button {
+                      visible: root.doctorNeedsFix()
+                      text: strings.t("settings.fixNow")
+                      Accessible.name: text
+                      tooltipText: text
+                      enabled: !operationProcess.running
+                      focusable: true
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.urgent
+                      fontSize: Style.font.bodySmall
+                      onClicked: root.runDoctor(true)
+                    }
+                  }
+
+                  Repeater {
+                    model: root.doctorReport && Array.isArray(root.doctorReport.checks) ? root.doctorReport.checks : []
+                    Text {
+                      required property var modelData
+                      Layout.fillWidth: true
+                      wrapMode: Text.WordWrap
+                      textFormat: Text.PlainText
+                      text: (modelData.status === "error" ? "● " : modelData.status === "warning" ? "● " : "✓ ") + modelData.name + ": " + modelData.message
+                      color: modelData.status === "error" ? Commons.Color.urgent : modelData.status === "warning" ? Commons.Color.accent : Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
                 }
 
                 ColumnLayout {
