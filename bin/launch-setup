@@ -84,24 +84,44 @@ MESSAGES = {
         "unknown": "Ignorados (Hyprland indisponível): {apps}",
         "all_open": "Setup já está aberto ({apps}).",
     },
+    "es": {
+        "title": "Workspace Launcher",
+        "no_config": "Archivo de configuración no encontrado: {path}",
+        "invalid_config": "Archivo de configuración no válido: {err}",
+        "empty_config": "No hay apps válidas configuradas en {path}",
+        "launching": "Lanzando: {apps}",
+        "starting": "Ya iniciando: {apps}",
+        "already": "Ya abiertas: {apps}",
+        "missing": "No encontradas: {apps}",
+        "failed": "Error al lanzar: {apps}",
+        "unknown": "Omitidas (Hyprland no disponible): {apps}",
+        "all_open": "La configuración ya está abierta ({apps}).",
+    },
 }
+
+
+def lang_code(value: str) -> str:
+    code = value.strip().lower().replace("_", "-")
+    if code.startswith("pt"):
+        return "pt"
+    if code.startswith("es"):
+        return "es"
+    return "en"
 
 
 def detect_lang(override: str | None = None) -> str:
     if override:
-        return "pt" if override.lower().startswith("pt") else "en"
+        return lang_code(override)
     lang_file = config_home() / "omarchy" / "language"
     if lang_file.is_file():
         try:
-            code = lang_file.read_text(encoding="utf-8").strip().lower()
-            if code.startswith("pt"):
-                return "pt"
+            code = lang_file.read_text(encoding="utf-8").strip()
             if code:
-                return "en"
+                return lang_code(code)
         except OSError:
             pass
     env_lang = os.environ.get("LC_ALL") or os.environ.get("LANG") or ""
-    return "pt" if env_lang.lower().startswith("pt") else "en"
+    return lang_code(env_lang)
 
 
 def sanitize_text(text: str) -> str:
@@ -878,7 +898,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Print actions as JSON without launching, notifying or saving state")
     parser.add_argument("--status", action="store_true", help="Print per-app status as JSON without launching, notifying or saving state")
     parser.add_argument("--app", default=None, help="Restrict launch (or --dry-run/--status) to the app with this exact name")
-    parser.add_argument("--lang", choices=["en", "pt", "pt-BR"], default=None, help="Override notification language")
+    parser.add_argument("--lang", choices=["en", "pt", "pt-BR", "es"], default=None, help="Override notification language")
     parser.add_argument("--enforce-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--worker-class", default="", help=argparse.SUPPRESS)
     parser.add_argument("--worker-class-aliases", default="[]", help=argparse.SUPPRESS)

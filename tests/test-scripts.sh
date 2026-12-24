@@ -367,18 +367,24 @@ TEXT_COUNT="$(grep -c 'Text {' "$ROOT/BarWidget.qml")"
 PLAIN_COUNT="$(grep -c 'textFormat: Text.PlainText' "$ROOT/BarWidget.qml")"
 test "$TEXT_COUNT" -eq "$PLAIN_COUNT"
 
-echo "13) Test i18n JSON validity, parity and unused-key removal"
+echo "13) Test i18n JSON validity, parity across all catalogs and unused-key removal"
+test -f "$ROOT/i18n/en.json"
+test -f "$ROOT/i18n/pt-BR.json"
+test -f "$ROOT/i18n/es.json"
 for file in "$ROOT"/i18n/*.json; do
-  jq -e . "$file" >/dev/null
+  jq -e 'type == "object" and all(.[]; type == "string" and length > 0)' "$file" >/dev/null
+  diff -u <(jq -r 'keys[]' "$ROOT/i18n/en.json" | sort) <(jq -r 'keys[]' "$file" | sort)
+  diff -u <(jq -r 'to_entries[] | "\(.key)\t\([.value | scan("%[0-9]+")] | join(","))"' "$ROOT/i18n/en.json" | sort) \
+          <(jq -r 'to_entries[] | "\(.key)\t\([.value | scan("%[0-9]+")] | join(","))"' "$file" | sort)
 done
-diff -u <(jq -r 'keys[]' "$ROOT/i18n/en.json" | sort) <(jq -r 'keys[]' "$ROOT/i18n/pt-BR.json" | sort)
 for file in "$ROOT"/i18n/*.json; do
   jq -e 'has("tooltip.default") | not' "$file" >/dev/null
   jq -e 'has("popup.hint") | not' "$file" >/dev/null
 done
 for key in $(grep -o 'strings\.t("[^"]*"' "$ROOT/BarWidget.qml" | sed 's/^strings\.t("//; s/"$//' | sort -u); do
-  jq -e --arg key "$key" 'has($key)' "$ROOT/i18n/en.json" >/dev/null
-  jq -e --arg key "$key" 'has($key)' "$ROOT/i18n/pt-BR.json" >/dev/null
+  for file in "$ROOT"/i18n/*.json; do
+    jq -e --arg key "$key" 'has($key)' "$file" >/dev/null
+  done
 done
 
 echo "14) Test launch-setup --status and --app filtering"
@@ -1446,5 +1452,38 @@ grep -Fq "[$MANIFEST_VERSION]:" "$ROOT/CHANGELOG.md"
 grep -Fq '## Versioning and releases' "$ROOT/README.md"
 grep -Fq 'Semantic Versioning' "$ROOT/README.md"
 grep -Fq 'vX.Y.Z' "$ROOT/README.md"
+
+echo "25) Test Spanish localization and script language detection"
+cat >"$TMP/es-lang.json" <<'EOF'
+{"notify": true, "apps": [{"name": "App Español", "command": ["/bin/true"], "workspace": 1}]}
+EOF
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+: >"$MOCK_NOTIFY_LOG"
+"$LAUNCH" --config "$TMP/es-lang.json" --lang es >/dev/null
+grep -Fq -- "Lanzando: App Español" "$MOCK_NOTIFY_LOG"
+ES_CONFIG="$TMP/es-config"
+mkdir -p "$ES_CONFIG/omarchy"
+printf 'es-ES\n' >"$ES_CONFIG/omarchy/language"
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+: >"$MOCK_NOTIFY_LOG"
+XDG_CONFIG_HOME="$ES_CONFIG" "$LAUNCH" --config "$TMP/es-lang.json" >/dev/null
+grep -Fq -- "Lanzando: App Español" "$MOCK_NOTIFY_LOG"
+ENV_CONFIG="$TMP/es-env-config"
+mkdir -p "$ENV_CONFIG"
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+: >"$MOCK_NOTIFY_LOG"
+XDG_CONFIG_HOME="$ENV_CONFIG" LC_ALL=es_ES.UTF-8 LANG=es_ES.UTF-8 "$LAUNCH" --config "$TMP/es-lang.json" >/dev/null
+grep -Fq -- "Lanzando: App Español" "$MOCK_NOTIFY_LOG"
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+: >"$MOCK_NOTIFY_LOG"
+if "$LAUNCH" --config "$TMP/no-existe-es.json" --lang es >/dev/null 2>&1; then
+  echo "expected missing config with --lang es to fail" >&2
+  exit 1
+fi
+grep -Fq -- "Archivo de configuración no encontrado" "$MOCK_NOTIFY_LOG"
+if "$LAUNCH" --config "$TMP/es-lang.json" --dry-run --lang fr >/dev/null 2>&1; then
+  echo "expected unsupported --lang fr to fail" >&2
+  exit 1
+fi
 
 echo "All tests passed."

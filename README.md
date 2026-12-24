@@ -22,7 +22,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Visual setup wizard in the popup:** when no apps are configured, the popup's **Visual setup wizard** button scans installed apps, lets you search and select them, then reorder the selection and choose each app's workspace before saving `workspace-launcher.json` through `--init --from-json --force` (with the same automatic backup and validation as the CLI). Success and errors are shown directly in the popup.
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
-- **Localized (`i18n/`):** ships with English (`en`) and Brazilian Portuguese (`pt-BR`), following Omarchy's language live.
+- **Localized (`i18n/`):** ships with English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`), following Omarchy's language live with English as fallback; `bin/launch-setup --lang en|pt|pt-BR|es` overrides notification language.
 
 ## Install
 
@@ -36,6 +36,20 @@ omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-laun
 - Python 3 (used by `bin/launch-setup` and `bin/generate-hypr-rules`).
 - `hyprctl` for open-window detection and workspace enforcement.
 - Optional: `uwsm-app` (direct detached launch fallback when missing), `notify-send` (notifications are skipped when missing), and `luac` (used to validate generated Lua rules). `--doctor` reports which tools are available.
+
+## Localization
+
+The popup loads its labels from `i18n/*.json` through Omarchy's `Translations` component and follows the language selected in Omarchy live. Bundled catalogs:
+
+| File | Language |
+| --- | --- |
+| `i18n/en.json` | English (fallback for missing keys) |
+| `i18n/pt-BR.json` | Brazilian Portuguese |
+| `i18n/es.json` | Spanish |
+
+Regional codes use their base catalog when available (for example `es-MX` uses `es.json`) and fall back to English for missing entries. `bin/launch-setup` notifications accept `--lang en|pt|pt-BR|es`; without the flag, they read `~/.config/omarchy/language` (or `$XDG_CONFIG_HOME/omarchy/language`), then `LC_ALL`/`LANG`, defaulting to English. CLI diagnostics and prompts from `bin/generate-hypr-rules` remain in English.
+
+To add another language, copy `i18n/en.json` to `i18n/<code>.json`, translate every value while keeping `%1`/`%2` placeholders, and add matching messages to `MESSAGES` in `bin/launch-setup` if notification localization is desired. The test suite validates JSON, key and placeholder parity across every catalog present in `i18n/`.
 
 ## Configure
 

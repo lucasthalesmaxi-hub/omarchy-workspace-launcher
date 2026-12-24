@@ -13,6 +13,27 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+- **Improvement 7 — More languages**
+  - New Spanish catalog `i18n/es.json` covering every popup, tooltip, status
+    and setup-wizard string, alongside English (`en.json`) and Brazilian
+    Portuguese (`pt-BR.json`). Omarchy's `Translations` component follows the
+    selected language live, uses base-language catalogs for regional codes
+    such as `es-MX` and falls back to English for missing keys.
+  - `bin/launch-setup` now localizes notifications in Spanish (`--lang es`
+    and automatic detection from `~/.config/omarchy/language`,
+    `$XDG_CONFIG_HOME/omarchy/language`, `LC_ALL`/`LANG`) via new
+    `MESSAGES["es"]` entries and a shared `lang_code()` normalizer.
+  - Block 13 of `tests/test-scripts.sh` validates JSON shape, non-empty string
+    values, key parity and `%1`/`%2` placeholder parity against `en.json` for
+    every catalog present in `i18n/`, and checks every QML-used key in all
+    catalogs. New block 25 tests `--lang es`, language-file detection,
+    `LC_ALL`/`LANG` fallback, Spanish error notifications and rejection of
+    unsupported `--lang` values.
+  - `README.md` documents the bundled languages, language resolution order and
+    how to add another catalog.
+  - Final validation (2026-12-23): 25 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally.
+
 ### Changed
 
 ### Fixed
@@ -195,7 +216,7 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - [x] 4. Templates, presets and preview
 - [x] 5. CI with GitHub Actions
 - [x] 6. Versioning, changelog and releases
-- [ ] 7. More languages
+- [x] 7. More languages
 - [ ] 8. More actions in the popup
 - [ ] 9. Config schema versioning/migration
 - [ ] 10. Troubleshooting documentation
