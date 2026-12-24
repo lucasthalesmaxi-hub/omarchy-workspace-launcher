@@ -43,6 +43,10 @@ e o projeto usa versionamento semântico.
   - Testes automatizados cobrindo config válido, modo `--json`, aliases,
     ausência de escrita/reload, avisos, JSON quebrado, schema inválido,
     executable ausente, workspaces/classes duplicados e conflitos de flags.
+  - Validação final (23/12/2026): 21 blocos de teste em
+    `tests/test-scripts.sh`, `omarchy plugin validate .`, `qmllint` e
+    `--doctor` no config real do plugin instalado passaram sem erros
+    (11 OK, 0 avisos, 0 erros).
 - Documentação do assistente visual, da flag `--from-json` e do diagnóstico
   `--doctor`/`--validate` no `README.md`.
 
