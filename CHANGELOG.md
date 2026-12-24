@@ -13,6 +13,14 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [1.2.0] - 2026-12-24
+
+### Added
+
 - **Improvement 7 — More languages**
   - New Spanish catalog `i18n/es.json` covering every popup, tooltip, status
     and setup-wizard string, alongside English (`en.json`) and Brazilian
@@ -242,7 +250,10 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     harnesses exercising the service IPC/wizard request and the settings panel
     (load, profile switch, app edit/remove, root update) passed locally.
 
+
 ### Changed
+
+- Configuration and manifest schemas remain backwards compatible (`schemaVersion: 1`, `configVersion: 1`): every feature added since 1.1.0 is optional or additive, so existing configurations keep working without migration.
 
 ### Fixed
 
@@ -454,6 +465,7 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/releases/tag/v1.0.0
