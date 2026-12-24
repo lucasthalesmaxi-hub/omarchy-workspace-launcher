@@ -13,6 +13,14 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [1.5.0] - 2026-12-24
+
+### Added
+
 - **Future 9 — Extra bar gestures and interactions**
   - New `WheelHandler` on the bar widget receives wheel modifiers:
     plain scroll keeps cycling profiles, while **Shift+scroll** switches
@@ -44,7 +52,10 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     `Settings.qml` and `Edge.qml`, and `omarchy agent look plugin .` passed
     locally.
 
+
 ### Changed
+
+- New features are optional/backwards-compatible: `edgeGesture` is an additive widget setting (default `false`), drag-to-workspace uses the existing `--update-app` path, and `schemaVersion: 1` / `configVersion: 1` are unchanged, so existing 1.4.0 configurations keep working without migration.
 
 ### Fixed
 
@@ -615,7 +626,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.1.0...v1.2.0
