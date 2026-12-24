@@ -10,6 +10,7 @@
 
 var service = null
 var listeners = []
+var actionListeners = []
 
 function current() {
   return service
@@ -42,5 +43,22 @@ function notify() {
     try {
       snapshot[i](service)
     } catch (e) {}
+  }
+}
+
+function subscribeActions(listener) {
+  if (typeof listener === "function" && actionListeners.indexOf(listener) === -1)
+    actionListeners.push(listener)
+}
+
+function unsubscribeActions(listener) {
+  var index = actionListeners.indexOf(listener)
+  if (index !== -1) actionListeners.splice(index, 1)
+}
+
+function notifyAction(action, payload) {
+  var snapshot = actionListeners.slice()
+  for (var index = 0; index < snapshot.length; index++) {
+    try { snapshot[index](String(action || ""), payload || ({})) } catch (e) {}
   }
 }

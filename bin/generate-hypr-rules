@@ -338,6 +338,123 @@ def get_running_clients() -> list[dict]:
     return [client for client in data if isinstance(client, dict)]
 
 
+def snapshot_command(pid: object, client: dict, desktop_apps: list[dict]) -> list[str]:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return []
+    proc = Path("/proc") / str(pid)
+    try:
+        raw = (proc / "cmdline").read_bytes()
+        argv = [part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part]
+    except OSError:
+        argv = []
+    if argv:
+        try:
+            exe = os.readlink(proc / "exe")
+        except OSError:
+            exe = ""
+        first = exe if exe.startswith("/") and not exe.endswith(" (deleted)") else argv[0]
+        if first.startswith("/") and os.access(first, os.X_OK):
+            return [first, *argv[1:]][:MAX_ARGS]
+        resolved = shutil.which(first)
+        if resolved:
+            return [resolved, *argv[1:]][:MAX_ARGS]
+    win_class = str(client.get("class") or "").strip().lower()
+    for app in desktop_apps:
+        if win_class and win_class in {str(app.get("class", "")).lower(), str(app.get("desktopId", "")).lower()}:
+            return list(app.get("command") or [])
+    return []
+
+
+def snapshot_profile(config_path: Path, profile_name: str) -> int:
+    name = strict_profile_name(profile_name)
+    if not name:
+        raise ValueError("invalid profile name")
+    clients = get_running_clients()
+    desktops = discover_apps()
+    by_class: dict[str, int] = {}
+    for client in clients:
+        cls = client.get("class")
+        if client.get("mapped") is True and isinstance(cls, str) and cls.strip():
+            by_class[cls.strip()] = by_class.get(cls.strip(), 0) + 1
+    apps: list[dict] = []
+    seen: set[tuple[str, str, str]] = set()
+    for client in clients:
+        cls = client.get("class")
+        if client.get("mapped") is not True or not isinstance(cls, str) or not normalize_class_value(cls):
+            continue
+        workspace = client.get("workspace")
+        if not isinstance(workspace, dict) or isinstance(workspace.get("id"), bool) or not isinstance(workspace.get("id"), int) or workspace["id"] <= 0:
+            continue
+        command = snapshot_command(client.get("pid"), client, desktops)
+        if not command:
+            continue
+        title = client.get("title") if isinstance(client.get("title"), str) else ""
+        app_name = next((item.get("name") for item in desktops if cls.lower() in {
+            str(item.get("class", "")).lower(), str(item.get("desktopId", "")).lower()
+        }), "") or title or cls
+        entry = {
+            "name": clean_string(app_name), "command": command[:MAX_ARGS],
+            "class": normalize_class_value(cls), "workspace": workspace["id"],
+        }
+        if title and by_class.get(cls, 0) > 1:
+            entry["matchTitle"] = normalize_match_title(title)
+        key = (entry["class"], str(entry["workspace"]), entry.get("matchTitle", ""))
+        if entry["name"] and key not in seen:
+            seen.add(key)
+            apps.append(entry)
+        if len(apps) >= MAX_APPS:
+            break
+    if not apps:
+        raise ValueError("no mapped windows with a resolvable command were found")
+    data = load_json_config_file(config_path) if config_path.exists() else {"notify": True, "apps": []}
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    profiles = data.setdefault("profiles", [])
+    if not isinstance(profiles, list):
+        raise ValueError("'profiles' must be a JSON array")
+    found = next((item for item in profiles if isinstance(item, dict) and strict_profile_name(item.get("name")) == name), None)
+    snapshot = {"name": name, "apps": apps}
+    if found is None:
+        if len(profiles) >= MAX_PROFILES:
+            raise ValueError(f"too many profiles (max {MAX_PROFILES})")
+        profiles.append(snapshot)
+    else:
+        snapshot["icon"] = found.get("icon", "")
+        for key in ("preCommand", "postCommand", "autoSwitchOnMonitor"):
+            if key in found:
+                snapshot[key] = found[key]
+        profiles[profiles.index(found)] = snapshot
+    validate_full_config(data)
+    write_config_destination(config_path, data, True)
+    print(f"Snapshotted {len(apps)} apps into profile {name}.")
+    return 0
+
+
+def atomic_write_with_backup(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        shutil.copy2(path, backup_path(path))
+    atomic_write(path, text)
+
+
+def fix_doctor(config_path: Path) -> list[str]:
+    fixed: list[str] = []
+    expected = generate_lua(config_path)
+    rules_path = DEFAULT_OUTPUT
+    current = rules_path.read_text(encoding="utf-8") if rules_path.is_file() else ""
+    if current != expected:
+        atomic_write_with_backup(rules_path, expected)
+        fixed.append(str(rules_path))
+    hyprland_path = config_home() / "hypr" / "hyprland.lua"
+    old = hyprland_path.read_text(encoding="utf-8") if hyprland_path.is_file() else ""
+    require_re = re.compile(r'require\s*\(\s*["\']hypr\.workspace-launcher["\']\s*\)')
+    if not any(require_re.search(line.split("--", 1)[0]) for line in old.splitlines()):
+        suffix = "" if not old or old.endswith("\n") else "\n"
+        atomic_write_with_backup(hyprland_path, old + suffix + 'require("hypr.workspace-launcher")\n')
+        fixed.append(str(hyprland_path))
+    return fixed
+
+
 def discovery_match_keys(app: dict) -> set[str]:
     keys: set[str] = set()
     for value in (app.get("class"), app.get("desktopId")):
@@ -1010,6 +1127,21 @@ def add_doctor_check(
     checks.append({"name": name, "status": status, "message": message})
 
 
+def doctor_check_hook(value: object, key: str, scope: str, checks: list[dict], executable_targets: list[tuple[str, str]]) -> None:
+    if value is None:
+        return
+    valid = isinstance(value, list) and 1 <= len(value) <= MAX_ARGS and all(
+        isinstance(arg, str) and bool(arg) and len(arg) <= MAX_ARG_LEN and "\x00" not in arg
+        for arg in value
+    )
+    add_doctor_check(
+        checks, f"hook:{scope}:{key}", "ok" if valid else "error",
+        f"{scope} {key} is a valid argv" if valid else f"{scope} {key} must be a non-empty argv array of strings",
+    )
+    if valid:
+        executable_targets.append((f"{scope}/{key}", value[0]))
+
+
 def doctor_diagnose_app_list(
     raw_apps: object,
     scope: str,
@@ -1146,6 +1278,14 @@ def doctor_diagnose_app_list(
         raw_process = entry.get("process")
         if raw_process is not None and not isinstance(raw_process, str):
             errors.append("'process' must be a string")
+        delay = entry.get("delaySeconds")
+        if delay is not None and (isinstance(delay, bool) or not isinstance(delay, (int, float)) or not math.isfinite(float(delay))):
+            add_doctor_check(checks, f"app:{scope}:{index}:delay", "warning", f"{label}: invalid delaySeconds will be ignored")
+        elif isinstance(delay, (int, float)) and not isinstance(delay, bool) and (delay < 0 or delay > 30):
+            add_doctor_check(checks, f"app:{scope}:{index}:delay", "warning", f"{label}: delaySeconds will be clamped to 0–30")
+        wait_class = entry.get("waitForClass")
+        if wait_class is not None and not isinstance(wait_class, str):
+            add_doctor_check(checks, f"app:{scope}:{index}:wait", "warning", f"{label}: invalid waitForClass will be ignored")
 
         if errors:
             for message in errors:
@@ -1207,6 +1347,8 @@ def doctor_diagnose_config(
     checks: list[dict],
     executable_targets: list[tuple[str, str]],
 ) -> None:
+    doctor_check_hook(data.get("preCommand"), "preCommand", "root", checks, executable_targets)
+    doctor_check_hook(data.get("postCommand"), "postCommand", "root", checks, executable_targets)
     if "configVersion" in data:
         raw_version = data.get("configVersion")
         if isinstance(raw_version, bool) or not isinstance(raw_version, int) or raw_version < 1:
@@ -1314,6 +1456,12 @@ def doctor_diagnose_config(
                     profile_names.add(name)
                     profile_name_ok = True
                 profile_scope = f"profile:{name or index}"
+                doctor_check_hook(entry.get("preCommand"), "preCommand", profile_scope, checks, executable_targets)
+                doctor_check_hook(entry.get("postCommand"), "postCommand", profile_scope, checks, executable_targets)
+                monitor = entry.get("autoSwitchOnMonitor")
+                if monitor is not None:
+                    valid_monitor = isinstance(monitor, str) and bool(monitor.strip()) and len(monitor) <= 64 and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in monitor)
+                    add_doctor_check(checks, f"profile:{index}:monitor", "ok" if valid_monitor else "error", f"{profile_scope} autoSwitchOnMonitor {'is valid' if valid_monitor else 'must be a non-empty monitor name'}")
                 apps_raw = entry.get("apps")
                 if not isinstance(apps_raw, list):
                     add_doctor_check(
@@ -1837,6 +1985,7 @@ def doctor_check_tools(checks: list[dict]) -> None:
         ("uwsm-app", "warning", "optional; launch-setup falls back to direct detached launch"),
         ("notify-send", "warning", "optional; notifications are skipped when missing"),
         ("luac", "warning", "optional; used to validate generated Lua rules"),
+        ("python3", "error", "required to run launch-setup"),
     )
     for tool, missing_status, note in tools:
         found = shutil.which(tool)
@@ -1846,7 +1995,7 @@ def doctor_check_tools(checks: list[dict]) -> None:
             add_doctor_check(checks, f"tool:{tool}", missing_status, f"{tool}: not found in PATH ({note})")
 
 
-def doctor_check_rules(checks: list[dict]) -> None:
+def doctor_check_rules(checks: list[dict], config_path: Path = DEFAULT_CONFIG) -> None:
     rules_path = DEFAULT_OUTPUT
     if not rules_path.is_file():
         add_doctor_check(
@@ -1861,7 +2010,14 @@ def doctor_check_rules(checks: list[dict]) -> None:
         except OSError:
             readable = False
         if readable:
-            add_doctor_check(checks, "rules:file", "ok", f"generated rules file exists: {rules_path}")
+            try:
+                fresh = rules_path.read_text(encoding="utf-8") == generate_lua(config_path)
+            except (OSError, ValueError, json.JSONDecodeError):
+                fresh = False
+            add_doctor_check(
+                checks, "rules:file", "ok" if fresh else "warning",
+                f"generated rules file {'matches' if fresh else 'is stale relative to'} config: {rules_path}",
+            )
         else:
             add_doctor_check(
                 checks,
@@ -1950,7 +2106,7 @@ def run_doctor(config_path: Path) -> dict:
 
     doctor_check_bin_permissions(checks)
     doctor_check_tools(checks)
-    doctor_check_rules(checks)
+    doctor_check_rules(checks, config_path)
 
     summary = {
         "ok": sum(1 for item in checks if item["status"] == "ok"),
@@ -2244,6 +2400,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Generate Hyprland Lua silent workspace rules from config.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to workspace-launcher.json")
     parser.add_argument("--profile", default=None, help="Generate rules only for this configured profile")
+    parser.add_argument("--snapshot-profile", default=None, metavar="NAME", help="Snapshot mapped Hyprland windows into a profile")
     parser.add_argument(
         "--write",
         nargs="?",
@@ -2371,6 +2528,7 @@ def main() -> int:
         help="Diagnose config, app executables, tools, permissions and Hyprland rule integration without writing or reloading anything",
     )
     parser.add_argument("--json", action="store_true", help="With --doctor: print the report as JSON")
+    parser.add_argument("--fix", action="store_true", help="With --doctor: regenerate stale rules and load them from hyprland.lua")
     args = parser.parse_args()
 
     try:
@@ -2378,6 +2536,15 @@ def main() -> int:
             raise ValueError("--format requires --support-report")
         if args.json and not (args.doctor or args.support_report is not None or args.list_backups):
             raise ValueError("--json requires --doctor/--validate, --support-report or --list-backups")
+        if args.fix and not args.doctor:
+            raise ValueError("--fix requires --doctor")
+        if args.snapshot_profile is not None:
+            if any((args.doctor, args.fix, args.write is not None, args.discover is not None,
+                    args.init is not None, args.support_report is not None, args.list_backups,
+                    args.restore_backup is not None, args.update_config, args.update_app is not None,
+                    args.remove_app is not None, args.migrate, args.export is not None)):
+                raise ValueError("--snapshot-profile cannot be combined with other actions")
+            return snapshot_profile(args.config.expanduser(), args.snapshot_profile)
         if args.support_report is not None:
             conflicting = (
                 args.init is not None
@@ -2590,7 +2757,10 @@ def main() -> int:
             )
             if conflicting:
                 raise ValueError("--doctor/--validate cannot be combined with other action flags")
+            fixed = fix_doctor(args.config.expanduser()) if args.fix else []
             report = run_doctor(args.config.expanduser())
+            if args.fix:
+                report["fixed"] = fixed
             if args.json:
                 print(json.dumps(report, indent=2, ensure_ascii=False))
             else:

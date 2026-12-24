@@ -983,14 +983,14 @@ cat >"$DOC_CFG/omarchy/workspace-launcher.json" <<'EOF'
   ]
 }
 EOF
-printf '%s\n' '-- generated rules' >"$DOC_CFG/hypr/workspace-launcher.lua"
+"$GEN" --config "$DOC_CFG/omarchy/workspace-launcher.json" --write "$DOC_CFG/hypr/workspace-launcher.lua"
 printf '%s\n' 'require("hypr.workspace-launcher")' >"$DOC_CFG/hypr/hyprland.lua"
 DOC_OUT="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$DOC_CFG/omarchy/workspace-launcher.json" --doctor)"
 grep -Fq '[OK] config:schema: config schema is valid' <<<"$DOC_OUT"
 ! grep -Fq '[FAIL]' <<<"$DOC_OUT"
-grep -Fq 'Summary: 12 ok, 0 warning(s), 0 error(s) -> OK' <<<"$DOC_OUT"
+grep -Fq 'Summary: 13 ok, 0 warning(s), 0 error(s) -> OK' <<<"$DOC_OUT"
 DOC_JSON="$(XDG_CONFIG_HOME="$DOC_CFG" "$GEN" --config "$DOC_CFG/omarchy/workspace-launcher.json" --validate --json)"
-jq -e '.ok == true and .summary.errors == 0 and .summary.warnings == 0 and (.checks | length == 12)' <<<"$DOC_JSON" >/dev/null
+jq -e '.ok == true and .summary.errors == 0 and .summary.warnings == 0 and (.checks | length == 13)' <<<"$DOC_JSON" >/dev/null
 jq -e '.checks[] | select(.name == "tool:hyprctl" and .status == "ok")' <<<"$DOC_JSON" >/dev/null
 jq -e '.checks[] | select(.name == "executables" and .status == "ok")' <<<"$DOC_JSON" >/dev/null
 
@@ -1869,9 +1869,10 @@ grep -Fq 'function statusCommand()' "$ROOT/Service.qml"
 grep -Fq 'function refresh()' "$ROOT/Service.qml"
 grep -Fq 'function refreshIfStale(maxAgeMs)' "$ROOT/Service.qml"
 grep -Fq 'function applyStatus(raw)' "$ROOT/Service.qml"
-grep -Fq 'id: pollTimer' "$ROOT/Service.qml"
-grep -Fq 'running: root.configured' "$ROOT/Service.qml"
-grep -Fq 'refreshIntervalMs' "$ROOT/Service.qml"
+grep -Fq 'id: hyprEvents' "$ROOT/Service.qml"
+grep -Fq '.socket2.sock' "$ROOT/Service.qml"
+grep -Fq 'id: statusEventDebounce' "$ROOT/Service.qml"
+! grep -Fq 'id: pollTimer' "$ROOT/Service.qml"
 grep -Fq 'property var statuses: ({})' "$ROOT/Service.qml"
 grep -Fq 'property var warnings: ({})' "$ROOT/Service.qml"
 grep -Fq 'readonly property int totalCount' "$ROOT/Service.qml"
@@ -2575,5 +2576,79 @@ grep -Fq 'return "#FBBF24"' "$ROOT/BarWidget.qml"
 grep -Fq 'return "#F87171"' "$ROOT/BarWidget.qml"
 grep -Fq 'strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount)' "$ROOT/BarWidget.qml"
 grep -Fq 'Future 11' "$ROOT/CHANGELOG.md"
+
+echo "40) Test session orchestration, snapshot, teardown, hooks, doctor fix and service IPC"
+SESSION_CFG="$TMP/session-config"
+SESSION_XDG="$TMP/session-xdg"
+mkdir -p "$SESSION_XDG/hypr" "$SESSION_XDG/omarchy"
+cat >"$SESSION_CFG" <<'EOF'
+{
+  "notify": false,
+  "apps": [],
+  "profiles": [{
+    "name": "Work",
+    "preCommand": ["/usr/bin/touch", "PRE_MARKER"],
+    "postCommand": ["/usr/bin/touch", "POST_MARKER"],
+    "autoSwitchOnMonitor": "HDMI-A-1",
+    "apps": [{"name":"Window App","command":["/bin/true"],"class":"window.App","workspace":3,"delaySeconds":0.02,"waitForClass":"dependency.App"},{"name":"Title Window","command":["/bin/true"],"class":"title.App","matchTitle":"Target Title","workspace":4}]
+  }]
+}
+EOF
+sed -i "s|PRE_MARKER|$TMP/pre-hook|; s|POST_MARKER|$TMP/post-hook|" "$SESSION_CFG"
+SESSION_PLAN="$(MOCK_CLIENTS='[{"class":"dependency.App","mapped":true}]' "$LAUNCH" --config "$SESSION_CFG" --profile Work --dry-run --lang en)"
+jq -e '.plan[0].waitForClass == "dependency.App" and .plan[0].delaySeconds == 0.02' <<<"$SESSION_PLAN" >/dev/null
+test ! -e "$TMP/pre-hook"
+MOCK_CLIENTS='[{"class":"dependency.App","mapped":true}]' "$LAUNCH" --config "$SESSION_CFG" --profile Work --no-notify --lang en >/dev/null
+test -f "$TMP/pre-hook"
+SWITCH_OUT="$(XDG_STATE_HOME="$TMP/state" "$LAUNCH" --config "$SESSION_CFG" --switch-profile Work)"
+jq -e '.activeProfile == "Work"' <<<"$SWITCH_OUT" >/dev/null
+
+MOCK_CLIENTS='[{"address":"0xabc123","class":"window.App","title":"Window","mapped":true},{"address":"not-an-address","class":"window.App","mapped":true},{"address":"0xdef456","class":"other.App","mapped":true},{"address":"0xdef457","class":"title.App","title":"Target Title","mapped":true},{"address":"0xdef458","class":"title.App","title":"Other","mapped":true}]' \
+  "$LAUNCH" --config "$SESSION_CFG" --profile Work --teardown --dry-run | jq -e '.plan | length == 2 and .[0].address == "0xabc123" and .[1].address == "0xdef457"' >/dev/null
+: >"$MOCK_HYPRCTL_LOG"
+MOCK_CLIENTS='[{"address":"0xabc123","class":"window.App","title":"Window","mapped":true},{"address":"not-an-address","class":"window.App","mapped":true}]' \
+  "$LAUNCH" --config "$SESSION_CFG" --profile Work --teardown --no-notify >/dev/null
+grep -Fqx -- 'dispatch closewindow address:0xabc123' "$MOCK_HYPRCTL_LOG"
+! grep -Fq 'address:not-an-address' "$MOCK_HYPRCTL_LOG"
+test -f "$TMP/post-hook"
+
+python3 -c 'import time; time.sleep(30)' &
+SNAP_PID=$!
+cat >"$TMP/snapshot-config.json" <<'EOF'
+{"notify":false,"apps":[]}
+EOF
+SNAP_CLIENTS="[{\"address\":\"0x123abc\",\"pid\":$SNAP_PID,\"mapped\":true,\"class\":\"snapshot.App\",\"title\":\"Snapshot Window\",\"workspace\":{\"id\":7,\"name\":\"7\"}}]"
+MOCK_CLIENTS="$SNAP_CLIENTS" "$GEN" --config "$TMP/snapshot-config.json" --snapshot-profile Captured >/dev/null
+kill "$SNAP_PID" 2>/dev/null || true
+wait "$SNAP_PID" 2>/dev/null || true
+jq -e '.profiles[0].name == "Captured" and .profiles[0].apps[0].class == "snapshot.App" and .profiles[0].apps[0].workspace == 7 and (.profiles[0].apps[0].command | length > 0)' "$TMP/snapshot-config.json" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'snapshot-config.json.bak.*' | wc -l)" -eq 1
+
+DOCTOR_CFG="$SESSION_XDG/omarchy/workspace-launcher.json"
+mkdir -p "$(dirname "$DOCTOR_CFG")"
+cat >"$DOCTOR_CFG" <<'EOF'
+{"notify":false,"apps":[{"name":"Doctor App","command":["/bin/true"],"class":"doctor.App","workspace":1}]}
+EOF
+printf 'old rules\n' >"$SESSION_XDG/hypr/workspace-launcher.lua"
+printf 'return {}\n' >"$SESSION_XDG/hypr/hyprland.lua"
+DOCTOR_BEFORE="$(XDG_CONFIG_HOME="$SESSION_XDG" "$GEN" --config "$DOCTOR_CFG" --doctor --json)"
+jq -e '.checks[] | select(.name == "rules:file" and .status == "warning")' <<<"$DOCTOR_BEFORE" >/dev/null
+DOCTOR_AFTER="$(XDG_CONFIG_HOME="$SESSION_XDG" "$LAUNCH" --config "$DOCTOR_CFG" --doctor --fix)"
+jq -e '.ok == true and (.fixed | length == 2)' <<<"$DOCTOR_AFTER" >/dev/null
+grep -Fq 'require("hypr.workspace-launcher")' "$SESSION_XDG/hypr/hyprland.lua"
+test "$(find "$SESSION_XDG/hypr" -name 'workspace-launcher.lua.bak.*' | wc -l)" -eq 1
+test "$(find "$SESSION_XDG/hypr" -name 'hyprland.lua.bak.*' | wc -l)" -eq 1
+
+grep -Fq 'Socket {' "$ROOT/Service.qml"
+grep -Fq '.socket2.sock' "$ROOT/Service.qml"
+grep -Fq 'splitMarker: "\n"' "$ROOT/Service.qml"
+grep -Fq 'notifyAction("switchProfile"' "$ROOT/Service.qml"
+grep -Fq 'function togglePopup(): void' "$ROOT/Service.qml"
+grep -Fq 'function doctor(): void' "$ROOT/Service.qml"
+grep -Fq 'function launch(): void' "$ROOT/Service.qml"
+grep -Fq 'function teardown(): void' "$ROOT/Service.qml"
+grep -Fq 'function refreshStatus(): void' "$ROOT/Service.qml"
+grep -Fq 'function subscribeActions(listener)' "$ROOT/ServiceLink.js"
+grep -Fq 'function notifyAction(action, payload)' "$ROOT/ServiceLink.js"
 
 echo "All tests passed."

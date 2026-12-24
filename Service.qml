@@ -35,6 +35,7 @@ Item {
     return path.replace(/\/+$/, "")
   }
   readonly property string launcherScript: root.pluginDir + "/bin/launch-setup"
+  readonly property string generatorScript: root.pluginDir + "/bin/generate-hypr-rules"
   readonly property string homeDir: Quickshell.env("HOME") || ""
   readonly property string configHome: {
     var xdg = String(Quickshell.env("XDG_CONFIG_HOME") || "").trim()
@@ -42,7 +43,6 @@ Item {
     return root.homeDir + "/.config"
   }
   readonly property string rulesPath: root.configHome + "/hypr/workspace-launcher.lua"
-  readonly property int refreshIntervalMs: 10000
   readonly property int maxStatusBytes: 262144
   readonly property int maxStatusEntries: 64
   readonly property int maxSettingArgs: 64
@@ -75,6 +75,8 @@ Item {
   property bool reminderConfigured: false
   property bool reminderRunning: false
   property string reminderLastError: ""
+  property string monitorEventName: ""
+  property string monitorEventOutput: ""
 
   readonly property int totalCount: root.items.length
   readonly property int openCount: root.countStatus("open")
@@ -290,6 +292,53 @@ Item {
     silenceProcess.running = true
   }
 
+  function actionCommand(action, profile) {
+    var command = [root.launcherScript]
+    var i = 0
+    while (i < root.statusArgs.length) {
+      if (root.statusArgs[i] === "--profile") { i += 2; continue }
+      command.push(root.statusArgs[i])
+      i++
+    }
+    if (profile) command.push("--profile", String(profile))
+    command.push("--" + action)
+    return command
+  }
+
+  function runAction(action, profile) {
+    var command = root.actionCommand(action, profile)
+    if (action === "launch") command.pop()
+    Quickshell.execDetached(command)
+  }
+
+  function handleHyprEvent(raw) {
+    var line = String(raw || "").trim()
+    var marker = line.indexOf(">>")
+    if (marker < 1) return
+    var kind = line.slice(0, marker)
+    var value = line.slice(marker + 2)
+    if (["openwindow", "closewindow", "movewindow", "monitoradded", "monitorremoved"].indexOf(kind) === -1) return
+    if (kind === "monitoradded") {
+      root.monitorEventName = value.split(",")[0].trim()
+      if (root.monitorEventName && !monitorProfileProcess.running) {
+        var command = [root.launcherScript]
+        for (var i = 0; i < root.statusArgs.length; i++) {
+          if (root.statusArgs[i] === "--profile") { i++; continue }
+          command.push(root.statusArgs[i])
+        }
+        command.push("--monitor-added", root.monitorEventName)
+        root.monitorEventOutput = ""
+        monitorProfileProcess.command = command
+        monitorProfileProcess.running = true
+      }
+    }
+    statusEventDebounce.restart()
+  }
+
+  function connectHyprEvents() {
+    if (!hyprEvents.connected) hyprEvents.connected = true
+  }
+
   function summonPanel(payloadJson) {
     if (root.shell && typeof root.shell.summon === "function") {
       return root.shell.summon(root.pluginId, String(payloadJson || "{}")) === true
@@ -326,6 +375,73 @@ Item {
     function refresh(): void { root.refresh() }
     function silence(): void { root.silenceReminder() }
     function remind(): void { root.runReminderCheck() }
+    function launch(): void { root.runAction("launch") }
+    function launchProfile(profile: string): void { root.runAction("launch", profile) }
+    function teardown(): void { root.runAction("teardown") }
+    function teardownProfile(profile: string): void { root.runAction("teardown", profile) }
+    function switchProfile(profile: string): void {
+      var command = root.actionCommand("switch-profile", profile)
+      Quickshell.execDetached(command)
+      ServiceLink.notifyAction("switchProfile", { name: profile })
+    }
+    function refreshStatus(): void { root.refresh() }
+    function togglePopup(): void { ServiceLink.notifyAction("togglePopup", ({})) }
+    function doctor(): void {
+      var command = [root.generatorScript, "--doctor"]
+      for (var i = 0; i < root.statusArgs.length; i++) {
+        if (root.statusArgs[i] === "--config" && i + 1 < root.statusArgs.length) {
+          command.push("--config", root.statusArgs[i + 1]); i++; break
+        }
+      }
+      Quickshell.execDetached(command)
+    }
+  }
+
+  Socket {
+    id: hyprEvents
+    path: {
+      var runtime = String(Quickshell.env("XDG_RUNTIME_DIR") || "")
+      var signature = String(Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") || "")
+      return runtime + "/hypr/" + signature + "/.socket2.sock"
+    }
+    parser: SplitParser {
+      splitMarker: "\n"
+      onRead: function(data) { root.handleHyprEvent(data) }
+    }
+    onConnectionStateChanged: {
+      if (connected) hyprReconnect.stop()
+      else hyprReconnect.restart()
+    }
+  }
+
+  Timer {
+    id: hyprReconnect
+    interval: 5000
+    repeat: true
+    running: true
+    triggeredOnStart: true
+    onTriggered: root.connectHyprEvents()
+  }
+
+  Timer {
+    id: statusEventDebounce
+    interval: 250
+    repeat: false
+    onTriggered: root.refresh()
+  }
+
+  Process {
+    id: monitorProfileProcess
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var result = JSON.parse(text)
+          if (result && typeof result.activeProfile === "string")
+            ServiceLink.notifyAction("switchProfile", { name: result.activeProfile })
+        } catch (e) {}
+      }
+    }
   }
 
   FileView {
@@ -392,11 +508,4 @@ Item {
     onTriggered: root.runReminderCheck()
   }
 
-  Timer {
-    id: pollTimer
-    interval: root.refreshIntervalMs
-    repeat: true
-    running: root.configured
-    onTriggered: root.refresh()
-  }
 }

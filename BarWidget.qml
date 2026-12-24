@@ -194,6 +194,7 @@ BarWidget {
   property var svc: null
   property int serviceResolveTries: 0
   property var serviceListener: null
+  property var serviceActionListener: null
   property bool statusRefreshing: false
   property bool localStatusLoaded: false
   property string statusError: ""
@@ -742,12 +743,21 @@ BarWidget {
     root.resolveService()
     root.serviceListener = function(service) { root.applyLinkedService(service) }
     ServiceLink.subscribe(root.serviceListener)
+    root.serviceActionListener = function(action, payload) {
+      if (action === "togglePopup") root.popupOpen = !root.popupOpen
+      else if (action === "launch") root.launchSetup(true)
+      else if (action === "teardown" && root.bar) root.bar.run(root.launcherCommand(["--teardown"]))
+      else if (action === "switchProfile" && payload && typeof payload.name === "string") root.applyProfile(payload.name)
+      else if (action === "refreshStatus") root.refreshStatus()
+    }
+    ServiceLink.subscribeActions(root.serviceActionListener)
     root.resolveService()
     root.pushServiceConfig()
   }
 
   Component.onDestruction: {
     if (root.serviceListener) ServiceLink.unsubscribe(root.serviceListener)
+    if (root.serviceActionListener) ServiceLink.unsubscribeActions(root.serviceActionListener)
   }
 
   function launchSetup(fromPopup) {
