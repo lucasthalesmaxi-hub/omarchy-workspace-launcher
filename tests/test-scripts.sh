@@ -1747,7 +1747,7 @@ grep -Fq '"--bind"' "$ROOT/BarWidget.qml"
 grep -Fq '"--apps-json"' "$ROOT/BarWidget.qml"
 grep -Fq 'root.defaultProfileSetting' "$ROOT/BarWidget.qml"
 grep -Fq 'root.appsOverrideActive' "$ROOT/BarWidget.qml"
-grep -Fq 'visible: !root.appsOverrideActive' "$ROOT/BarWidget.qml"
+grep -Fq 'enabled: !root.appsOverrideActive && appActions.revealed' "$ROOT/BarWidget.qml"
 
 FUTURE_CFG="$TMP/future-settings.json"
 cat >"$FUTURE_CFG" <<'EOF'
@@ -2555,5 +2555,25 @@ grep -Fq 'Shift+scroll' "$ROOT/README.md"
 grep -Fq 'Drag an app row' "$ROOT/README.md"
 grep -Fq 'Future 9' "$ROOT/CHANGELOG.md"
 grep -Fq -- '- [x] 9. Extra bar gestures/interactions' "$ROOT/CHANGELOG.md"
+
+echo "39) Test popup layout, status semantics and translation parity"
+for I18N_FILE in "$ROOT/i18n/en.json" "$ROOT/i18n/es.json" "$ROOT/i18n/pt-BR.json"; do
+  jq -e 'has("popup.launchCount") and has("popup.setupComplete") and has("popup.refresh") and has("popup.settings")' "$I18N_FILE" >/dev/null
+done
+test "$(jq -r 'keys | sort | join(" ")' "$ROOT/i18n/en.json")" = "$(jq -r 'keys | sort | join(" ")' "$ROOT/i18n/es.json")"
+test "$(jq -r 'keys | sort | join(" ")' "$ROOT/i18n/en.json")" = "$(jq -r 'keys | sort | join(" ")' "$ROOT/i18n/pt-BR.json")"
+grep -Fq 'popup.fittedContentWidth(root.wizardOpen ? Style.space(340) : Style.space(380))' "$ROOT/BarWidget.qml"
+grep -Fq 'iconText: "󰑐"' "$ROOT/BarWidget.qml"
+grep -Fq 'iconText: "󰒓"' "$ROOT/BarWidget.qml"
+grep -Fq 'readonly property int setupMissingCount' "$ROOT/BarWidget.qml"
+grep -Fq 'Style.space(18)' "$ROOT/BarWidget.qml"
+grep -Fq 'Style.space(46)' "$ROOT/BarWidget.qml"
+grep -Fq 'Style.space(76)' "$ROOT/BarWidget.qml"
+grep -Fq 'readonly property bool revealed: appRowArea.containsMouse || appRow.selected' "$ROOT/BarWidget.qml"
+grep -Fq 'return "#4ADE80"' "$ROOT/BarWidget.qml"
+grep -Fq 'return "#FBBF24"' "$ROOT/BarWidget.qml"
+grep -Fq 'return "#F87171"' "$ROOT/BarWidget.qml"
+grep -Fq 'strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount)' "$ROOT/BarWidget.qml"
+grep -Fq 'Future 11' "$ROOT/CHANGELOG.md"
 
 echo "All tests passed."

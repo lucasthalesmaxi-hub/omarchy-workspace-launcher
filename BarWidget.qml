@@ -215,6 +215,8 @@ BarWidget {
   readonly property bool badgeHighlightActive: root.badgeMode === "Highlight" && root.badgeIncomplete
   readonly property bool badgeDotVisible: root.badgeMode === "Dot" && (root.badgeIncomplete || root.alertActive)
   readonly property int localOpenCount: root.localStatusCount("open")
+  readonly property int setupTotalCount: root.badgeTotal > 0 ? root.badgeTotal : root.parsedApps.length
+  readonly property int setupMissingCount: Math.max(0, root.setupTotalCount - root.badgeOpen)
   readonly property int localTotalCount: root.localStatusLoaded ? Object.keys(root.appStatuses || {}).length : 0
   readonly property color urgentColor: root.bar ? root.bar.urgent : Commons.Color.urgent
   readonly property real badgeGap: Style.space(4)
@@ -1452,10 +1454,10 @@ BarWidget {
   }
 
   function statusColor(status) {
-    if (status === "open") return Commons.Color.accent
-    if (status === "launching") return Commons.Color.warning
-    if (status === "missing") return Commons.Color.urgent
-    return Commons.Color.muted
+    if (status === "open") return "#4ADE80"
+    if (status === "launching") return "#FBBF24"
+    if (status === "missing" || status === "unknown") return "#F87171"
+    return Commons.Color.popups.text
   }
 
   function close() {
@@ -1843,7 +1845,7 @@ BarWidget {
     open: root.popupOpen
     focusTarget: (root.wizardOpen || root.editingAppIndex > 0 || root.removeConfirmIndex > 0
       || root.mutationSaving || !popupSearchField.visible) ? popupKeys : popupSearchField
-    contentWidth: popup.fittedContentWidth(root.wizardOpen ? Style.space(340) : Style.space(280))
+    contentWidth: popup.fittedContentWidth(root.wizardOpen ? Style.space(340) : Style.space(380))
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
     Item {
@@ -1905,13 +1907,52 @@ BarWidget {
         width: parent.width
         spacing: Style.space(8)
 
-      Text {
-        textFormat: Text.PlainText
-        text: strings.t("popup.title")
-        color: Commons.Color.popups.text
-        font.family: Style.font.family
-        font.pixelSize: Style.font.subtitle
-        font.bold: true
+      Row {
+        width: parent.width
+        spacing: Style.space(6)
+
+        Text {
+          width: Math.max(0, parent.width - refreshHeaderButton.width - settingsHeaderButton.width - parent.spacing * 2)
+          textFormat: Text.PlainText
+          text: strings.t("popup.title")
+          color: Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+          anchors.verticalCenter: parent.verticalCenter
+          Accessible.name: strings.t("popup.title")
+        }
+
+        PanelActionButton {
+          id: refreshHeaderButton
+          iconText: "󰑐"
+          size: Style.space(24)
+          focusable: true
+          activeFocusOnTab: true
+          enabled: !root.statusBusy
+          foreground: Commons.Color.popups.text
+          hoverColor: Commons.Color.accent
+          tooltipText: strings.t("popup.refresh")
+          Accessible.role: Accessible.Button
+          Accessible.name: strings.t("popup.refresh")
+          Accessible.description: strings.t("popup.refresh")
+          onClicked: root.refreshStatusManual()
+        }
+
+        PanelActionButton {
+          id: settingsHeaderButton
+          iconText: "󰒓"
+          size: Style.space(24)
+          focusable: true
+          activeFocusOnTab: true
+          foreground: Commons.Color.popups.text
+          hoverColor: Commons.Color.accent
+          tooltipText: strings.t("popup.settings")
+          Accessible.role: Accessible.Button
+          Accessible.name: strings.t("popup.settings")
+          Accessible.description: strings.t("popup.settings")
+          onClicked: root.openSettingsPanel()
+        }
       }
 
       Rectangle {
@@ -2114,7 +2155,8 @@ BarWidget {
           width: parent.width
           wrapMode: Text.WordWrap
           textFormat: Text.PlainText
-          text: root.parsedApps.length > 0 ? strings.t("popup.subtitle") : strings.t("popup.emptyTitle")
+          visible: root.parsedApps.length === 0
+          text: strings.t("popup.emptyTitle")
           color: Commons.Color.popups.text
           opacity: 0.8
           font.family: Style.font.family
@@ -2572,13 +2614,21 @@ BarWidget {
               Row {
                 id: rowContent
                 width: parent.width
-                spacing: Style.space(6)
+                spacing: Style.space(4)
 
                 Text {
-                  width: Math.max(Style.space(40), parent.width
-                    - (wsBadge.visible ? wsBadge.implicitWidth + Style.space(6) : 0)
-                    - (statusItem.visible ? statusItem.implicitWidth + Style.space(6) : 0)
-                    - appActions.implicitWidth)
+                  width: Style.space(18)
+                  textFormat: Text.PlainText
+                  text: appRow.index < 9 ? Commons.I18n.formatNumber(appRow.index + 1) : ""
+                  color: Commons.Color.popups.text
+                  opacity: 0.45
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                  horizontalAlignment: Text.AlignHCenter
+                }
+
+                Text {
+                  width: Math.max(0, parent.width - Style.space(18) - Style.space(46) - Style.space(76) - appActions.width - parent.spacing * 4)
                   elide: Text.ElideRight
                   textFormat: Text.PlainText
                   text: appRow.modelData.name
@@ -2589,50 +2639,53 @@ BarWidget {
 
                 Text {
                   id: wsBadge
-                  visible: appRow.modelData.workspace !== ""
+                  width: Style.space(46)
                   textFormat: Text.PlainText
-                  text: {
-                    return strings.t("popup.workspace").arg(root.workspaceLabel(appRow.modelData.workspace))
-                  }
+                  text: appRow.modelData.workspace !== "" ? strings.t("popup.workspace").arg(root.workspaceLabel(appRow.modelData.workspace)) : ""
                   color: Commons.Color.accent
                   font.family: Style.font.family
                   font.pixelSize: Style.font.bodySmall
                   font.bold: true
+                  horizontalAlignment: Text.AlignRight
                 }
 
                 Row {
                   id: statusItem
-                  visible: root.statusFor(appRow.modelData.name) !== ""
-                  spacing: Style.space(4)
-
+                  width: Style.space(76)
+                  spacing: Style.space(3)
                   Text {
+                    width: Style.space(8)
                     textFormat: Text.PlainText
                     text: "●"
                     color: root.statusColor(root.statusFor(appRow.modelData.name))
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
                   }
-
                   Text {
+                    width: Style.space(65)
                     textFormat: Text.PlainText
                     text: root.statusLabel(root.statusFor(appRow.modelData.name))
                     color: Commons.Color.popups.text
-                    opacity: 0.7
+                    opacity: root.statusFor(appRow.modelData.name) === "closed" ? 0.45 : 0.85
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
+                    elide: Text.ElideRight
                   }
                 }
 
                 Row {
                   id: appActions
-                  spacing: Style.space(2)
-
+                  readonly property bool revealed: appRowArea.containsMouse || appRow.selected
+                  width: Style.space(74)
+                  spacing: Style.space(1)
+                  opacity: revealed ? 1 : 0
+                  Behavior on opacity { NumberAnimation { duration: Style.duration(120) } }
                   PanelActionButton {
-                    visible: !root.appsOverrideActive
                     iconText: "✎"
                     size: Style.space(22)
+                    enabled: !root.appsOverrideActive && appActions.revealed
                     focusable: true
-                    activeFocusOnTab: visible
+                    activeFocusOnTab: enabled
                     foreground: Commons.Color.popups.text
                     hoverColor: Commons.Color.accent
                     tooltipText: strings.t("popup.action.edit")
@@ -2641,13 +2694,12 @@ BarWidget {
                     Accessible.description: strings.t("popup.action.edit")
                     onClicked: root.openEditApp(appRow.modelData.index)
                   }
-
                   PanelActionButton {
-                    visible: root.statusFor(appRow.modelData.name) === "open"
                     iconText: "↻"
                     size: Style.space(22)
+                    enabled: appActions.revealed
                     focusable: true
-                    activeFocusOnTab: visible
+                    activeFocusOnTab: enabled
                     foreground: Commons.Color.popups.text
                     hoverColor: Commons.Color.accent
                     tooltipText: strings.t("popup.action.relaunch")
@@ -2656,15 +2708,14 @@ BarWidget {
                     Accessible.description: strings.t("popup.action.relaunch")
                     onClicked: root.relaunchApp(appRow.modelData.name)
                   }
-
                   PanelActionButton {
-                    visible: !root.appsOverrideActive
-                    iconText: "✕"
+                    iconText: "×"
                     size: Style.space(22)
+                    enabled: !root.appsOverrideActive && appActions.revealed
                     focusable: true
-                    activeFocusOnTab: visible
-                    foreground: Commons.Color.popups.text
-                    hoverColor: Commons.Color.urgent
+                    activeFocusOnTab: enabled
+                    foreground: Commons.Color.urgent
+                    hoverColor: "#F87171"
                     tooltipText: strings.t("popup.action.remove")
                     Accessible.role: Accessible.Button
                     Accessible.name: strings.t("popup.action.remove")
@@ -2814,160 +2865,44 @@ BarWidget {
           }
         }
 
-        Row {
+        Rectangle {
           visible: root.parsedApps.length > 0
           width: parent.width
-          spacing: Style.space(6)
-
-          Rectangle {
-            width: (parent.width - parent.spacing * 2) / 3
-            height: Style.space(30)
-            opacity: refreshArea.enabled ? 1 : 0.45
-            activeFocusOnTab: refreshArea.enabled
-            Accessible.role: Accessible.Button
-            Accessible.name: strings.t("popup.refresh")
-            Accessible.description: strings.t("popup.refresh")
-            border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
-            border.color: Commons.Color.accent
-            Keys.onPressed: function(event) {
-              if (!refreshArea.enabled) return
-              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                root.refreshStatusManual()
-                event.accepted = true
-              }
-            }
-            radius: Style.space(6)
-            color: refreshArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
-
-            Behavior on color {
-              ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
-            }
-
-            Text {
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.leftMargin: Style.space(6)
-              anchors.rightMargin: Style.space(6)
-              horizontalAlignment: Text.AlignHCenter
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
-              text: root.statusBusy ? strings.t("popup.refreshing") : strings.t("popup.refresh")
-              color: refreshArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
-            }
-
-            MouseArea {
-              id: refreshArea
-              anchors.fill: parent
-              enabled: !root.statusBusy
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.refreshStatusManual()
+          height: Style.space(32)
+          radius: Style.space(6)
+          activeFocusOnTab: true
+          Accessible.role: Accessible.Button
+          Accessible.name: root.setupMissingCount > 0
+            ? strings.t("popup.launchCount").arg(root.setupMissingCount)
+            : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount)
+          Accessible.description: Accessible.name
+          color: root.setupMissingCount > 0
+            ? (launchArea.containsMouse ? Commons.Color.accent : Style.selectedFillFor(Commons.Color.popups.text, Commons.Color.accent))
+            : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+          Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+              root.launchFromPopup()
+              event.accepted = true
             }
           }
-
-          Rectangle {
-            width: (parent.width - parent.spacing * 2) / 3
-            height: Style.space(30)
-            opacity: settingsArea.enabled ? 1 : 0.45
-            activeFocusOnTab: settingsArea.enabled
-            Accessible.role: Accessible.Button
-            Accessible.name: strings.t("popup.settings")
-            Accessible.description: strings.t("popup.settings")
-            border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
-            border.color: Commons.Color.accent
-            Keys.onPressed: function(event) {
-              if (!settingsArea.enabled) return
-              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                root.openSettingsPanel()
-                event.accepted = true
-              }
-            }
-            radius: Style.space(6)
-            color: settingsArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
-
-            Behavior on color {
-              ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
-            }
-
-            Text {
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.leftMargin: Style.space(6)
-              anchors.rightMargin: Style.space(6)
-              horizontalAlignment: Text.AlignHCenter
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
-              text: strings.t("popup.settings")
-              color: settingsArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
-            }
-
-            MouseArea {
-              id: settingsArea
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.openSettingsPanel()
-            }
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: root.setupMissingCount > 0
+              ? strings.t("popup.launchCount").arg(root.setupMissingCount)
+              : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount)
+            color: root.setupMissingCount > 0 ? Commons.Color.popups.text : Commons.Color.muted
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: true
           }
-
-          Rectangle {
-            width: (parent.width - parent.spacing * 2) / 3
-            height: Style.space(30)
-            opacity: launchArea.enabled ? 1 : 0.45
-            activeFocusOnTab: launchArea.enabled
-            Accessible.role: Accessible.Button
-            Accessible.name: strings.t("popup.launch")
-            Accessible.description: strings.t("popup.launch")
-            border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
-            border.color: Commons.Color.accent
-            Keys.onPressed: function(event) {
-              if (!launchArea.enabled) return
-              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                root.launchFromPopup()
-                event.accepted = true
-              }
-            }
-            radius: Style.space(6)
-            color: launchArea.containsMouse ? Commons.Color.accent : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
-
-            Behavior on color {
-              ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
-            }
-
-            Text {
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.leftMargin: Style.space(6)
-              anchors.rightMargin: Style.space(6)
-              horizontalAlignment: Text.AlignHCenter
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
-              text: strings.t("popup.launch")
-              color: launchArea.containsMouse ? Commons.Color.background : Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.body
-              font.bold: true
-            }
-
-            MouseArea {
-              id: launchArea
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: {
-                root.popupOpen = false
-                root.launchSetup(true)
-              }
-            }
+          MouseArea {
+            id: launchArea
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: root.setupMissingCount > 0
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: root.launchFromPopup()
           }
         }
       }

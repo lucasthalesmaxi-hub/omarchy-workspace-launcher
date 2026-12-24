@@ -13,6 +13,21 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+- **Future 11 — Popup visual polish and setup status**
+  - Expanded the app popup to `Style.space(380)`, moved status refresh and
+    settings into compact icon buttons in the title row, and left one full-width
+    setup action in the footer. Removed the redundant launch instruction from
+    the app list and retained the compact keyboard hint beneath search.
+  - Added visible 1–9 row indexes and fixed-width columns for app names,
+    workspaces and status labels. Row actions reveal on hover or keyboard
+    selection, reserve their column, and mark removal with an alert color.
+  - Status dots now distinguish open, launching, closed and missing states;
+    the footer reports the number of apps to launch or shows the completed
+    setup count. Added matching translated strings in English, Spanish and
+    Brazilian Portuguese and a test for catalog key parity and popup hooks.
+
+### Changed
+
 ### Changed
 
 ### Fixed

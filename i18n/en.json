@@ -101,5 +101,7 @@
   "popup.saving": "Saving...",
   "popup.updated": "App updated.",
   "popup.warning.missingExecutable": "Executable not found",
-  "popup.warning.unknownClass": "Window class not configured"
+  "popup.warning.unknownClass": "Window class not configured",
+  "popup.launchCount": "Launch setup (%1)",
+  "popup.setupComplete": "Setup complete (%1/%2)"
 }

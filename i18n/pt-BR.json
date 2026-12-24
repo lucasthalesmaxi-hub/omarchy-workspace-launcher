@@ -101,5 +101,7 @@
   "popup.saving": "Salvando...",
   "popup.updated": "App atualizado.",
   "popup.warning.missingExecutable": "Executável não encontrado",
-  "popup.warning.unknownClass": "Classe da janela não configurada"
+  "popup.warning.unknownClass": "Classe da janela não configurada",
+  "popup.launchCount": "Abrir setup (%1)",
+  "popup.setupComplete": "Setup completo (%1/%2)"
 }
