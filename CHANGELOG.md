@@ -1,118 +1,126 @@
 # Changelog
 
-Todas as mudanças relevantes deste projeto são registradas neste arquivo.
-O formato segue a ideia do [Keep a Changelog](https://keepachangelog.com/pt-BR/)
-e o projeto usa versionamento semântico.
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and this project uses semantic versioning.
 
 ## [Unreleased]
 
 ### Added
 
-- **Melhoria 1 — Assistente visual de configuração no popup**
-  - Novo botão **Assistente de configuração** no popup sem apps configurados,
-    mantendo os botões existentes de criar configuração padrão e detectar apps
-    (`--init`).
-  - Fluxo em duas etapas: escolha de apps instalados com busca por nome,
-    `desktopId` e classe; depois ordenação e ajuste de workspace de cada app.
-  - Descoberta via `bin/generate-hypr-rules --discover` usando `Process` +
-    `StdioCollector`, com tratamento de erro e opção de tentar novamente.
-  - Gravação da configuração montada no QML via nova flag
-    `bin/generate-hypr-rules --init PATH --from-json --force`, preservando
-    backup automático, escrita atômica e validação do schema.
-  - Feedback visual de sucesso (aviso temporário no popup e recarga imediata da
-    configuração) e de erro (detalhes no próprio assistente).
-  - Novas chaves de i18n em `en.json` e `pt-BR.json`.
-  - Testes automatizados para `--from-json` (sucesso, backup, recusa de
-    sobrescrita, JSON inválido, workspace inválido e combinações de flags
-    inválidas) e checagens estáticas dos ganchos do assistente no QML.
-- **Melhoria 2 — Comando de diagnóstico `--doctor` / `--validate`**
-  - Novas flags `--doctor` e `--validate` (aliases) em `bin/generate-hypr-rules`,
-    com saída humana legível e `--json` para automação.
-  - Validação somente leitura do config: existência/leitura, JSON, schema
+- **Improvement 1 — Visual setup wizard in the popup**
+  - New **Setup wizard** button in the popup when no apps are configured,
+    keeping the existing buttons to create a default configuration and detect
+    installed apps (`--init`).
+  - Two-step flow: choose installed apps with search by name, `desktopId` and
+    class; then reorder the selection and adjust each app's workspace.
+  - Discovery via `bin/generate-hypr-rules --discover` using `Process` +
+    `StdioCollector`, with error handling and a retry option.
+  - Saves the configuration assembled in QML through the new
+    `bin/generate-hypr-rules --init PATH --from-json --force` flag, preserving
+    automatic backups, atomic writes and schema validation.
+  - Visual feedback for success (temporary notice in the popup and immediate
+    configuration reload) and errors (details inside the wizard).
+  - New i18n keys in `en.json` and `pt-BR.json`.
+  - Automated tests for `--from-json` (success, backup, refusing overwrite,
+    invalid JSON, invalid workspace and invalid flag combinations) and static
+    checks for the wizard hooks in QML.
+- **Improvement 2 — Diagnostics command `--doctor` / `--validate`**
+  - New `--doctor` and `--validate` alias flags in
+    `bin/generate-hypr-rules`, with human-readable output and `--json` for
+    automation.
+  - Read-only config validation: existence/readability, JSON, schema
     (`notify`, `icon`, `launchGraceSeconds`, `keybind`, `defaultProfile`,
-    `apps` e `profiles`), workspaces inválidos/duplicados e classes ou títulos
-    duplicados em cada lista de apps.
-  - Verificação dos executáveis de cada app, permissões de execução de
-    `bin/*`, ferramentas externas (`hyprctl`, `uwsm-app`, `notify-send`, `luac`)
-    e integração das regras geradas (`workspace-launcher.lua` existente e
-    `require("hypr.workspace-launcher")` em `hyprland.lua`).
-  - Código de saída `0` quando não há erros e `1` quando há problemas; avisos
-    (regras não geradas, require ausente, ferramentas opcionais ausentes) não
-    interrompem o comando. `--doctor` nunca grava arquivos, cria backups ou
-    recarrega o Hyprland.
-  - Testes automatizados cobrindo config válido, modo `--json`, aliases,
-    ausência de escrita/reload, avisos, JSON quebrado, schema inválido,
-    executável ausente, workspaces/classes duplicados e conflitos de flags.
-  - Validação final (23/12/2026): 21 blocos de teste em
-    `tests/test-scripts.sh`, `omarchy plugin validate .`, `qmllint` e
-    `--doctor` no config real do plugin instalado passaram sem erros
-    (11 OK, 0 avisos, 0 erros).
-- Documentação do assistente visual, da flag `--from-json` e do diagnóstico
-  `--doctor`/`--validate` no `README.md`.
-- **Melhoria 3 — Correspondência flexível de janelas por aplicativo**
-  - Novos campos opcionais no schema dos apps (raiz e perfis):
-    `classAliases` (até 32 classes alternativas), `initialClass` e
-    `titleAliases` (até 32 títulos alternativos), preservando compatibilidade
-    com configurações existentes.
-  - `bin/launch-setup`: detecção de janela aberta passa a aceitar qualquer
-    classe de `class`/`classAliases`/`initialClass` contra `class` e
-    `initialClass` do `hyprctl clients`, além de `matchTitle`/`titleAliases`
-    contra o título; apps com apenas alias ou `initialClass` também funcionam
-    como seletores (incluindo `--status`, `--dry-run`, `--app` e o worker de
-    `enforceWorkspace`, que agora recebe os aliases).
-  - `bin/generate-hypr-rules`: combina múltiplas classes/títulos em regex
-    ancorada segura (ex.: `"^(foo|bar)$"`) em um único `o.window(...)`,
-    mantendo o formato anterior quando não há aliases e preservando a
-    deduplicação entre perfis; `--init --from-json` preserva os novos campos.
-  - `--doctor` / `--validate`: valida tipos, limites e conteúdo de
-    `classAliases`, `initialClass` e `titleAliases`, detecta classes/títulos
-    duplicados entre todos os seletores (incluindo aliases) e aceita os novos
-    campos como seletores válidos.
-  - Novo `--discover --running`: cruza o scan de `.desktop` com
-    `hyprctl clients -j` e acrescenta `running`, `observedClasses`,
-    `observedTitles` e `windows` a cada app descoberto para sugerir os valores
-    reais de classe/título; exige `--discover` e falha claramente se
-    `hyprctl` estiver indisponível.
-  - Testes automatizados cobrindo detecção por qualquer alias, `initialClass`
-    quando a classe muda após o mapeamento, `titleAliases`, regras Lua válidas
-    com `luac -p`, deduplicação entre perfis, preservação via `--from-json`,
-    validação/duplicidade no `--doctor`, `--discover --running`, worker de
-    `enforceWorkspace` com alias/`initialClass` e erros de uso de `--running`.
-  - Documentação dos novos campos, exemplo de seletor flexível e de
-    `--discover --running` no `README.md`.
-  - Validação final (23/12/2026): 22 blocos de teste em `tests/test-scripts.sh`,
-    `omarchy plugin validate .`, `qmllint` e `--doctor` no config real do plugin
-    instalado passaram sem erros.
+    `apps` and `profiles`), invalid/duplicate workspaces and duplicate classes
+    or titles in each app list.
+  - Verifies each app executable, `bin/*` execute permissions, external tools
+    (`hyprctl`, `uwsm-app`, `notify-send`, `luac`) and generated rules
+    integration (`workspace-launcher.lua` exists and
+    `require("hypr.workspace-launcher")` is present in `hyprland.lua`).
+  - Exit code `0` when there are no errors and `1` when problems are found;
+    warnings (rules not generated, missing require, optional tools missing) do
+    not interrupt the command. `--doctor` never writes files, creates backups
+    or reloads Hyprland.
+  - Automated tests covering valid config, `--json` mode, aliases, absence of
+    writes/reload, warnings, broken JSON, invalid schema, missing executable,
+    duplicate workspaces/classes and flag conflicts.
+  - Final validation (2026-12-23): 21 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` and `--doctor` on the real installed
+    plugin config passed without errors (11 OK, 0 warnings, 0 errors).
+- Documentation of the visual wizard, the `--from-json` flag and the
+  `--doctor`/`--validate` diagnostics in `README.md`.
+- **Improvement 3 — Flexible window matching per application**
+  - New optional fields in the app schema (root and profiles):
+    `classAliases` (up to 32 alternative classes), `initialClass` and
+    `titleAliases` (up to 32 alternative titles), preserving compatibility
+    with existing configurations.
+  - `bin/launch-setup`: open-window detection accepts any class from
+    `class`/`classAliases`/`initialClass` against the Hyprland client's `class`
+    and `initialClass`, plus `matchTitle`/`titleAliases` against the window
+    title; apps with only an alias or `initialClass` also work as selectors
+    (including `--status`, `--dry-run`, `--app` and the `enforceWorkspace`
+    worker, which now receives the aliases).
+  - `bin/generate-hypr-rules`: combines multiple classes/titles into a safe
+    anchored regex (e.g. `"^(foo|bar)$"`) in a single `o.window(...)`, keeping
+    the previous format when there are no aliases and preserving
+    deduplication across profiles; `--init --from-json` preserves the new
+    fields.
+  - `--doctor` / `--validate`: validates types, limits and contents of
+    `classAliases`, `initialClass` and `titleAliases`, detects duplicate
+    classes/titles across all selectors (including aliases) and accepts the
+    new fields as valid selectors.
+  - New `--discover --running`: cross-references the `.desktop` scan with
+    `hyprctl clients -j` and adds `running`, `observedClasses`,
+    `observedTitles` and `windows` to each discovered app to suggest the real
+    class/title values; requires `--discover` and fails clearly when `hyprctl`
+    is unavailable.
+  - Automated tests covering detection by any alias, `initialClass` when the
+    class changes after mapping, `titleAliases`, valid Lua rules with
+    `luac -p`, deduplication across profiles, preservation via `--from-json`,
+    validation/duplicates in `--doctor`, `--discover --running`,
+    `enforceWorkspace` worker with alias/`initialClass` and `--running` usage
+    errors.
+  - Documentation of the new fields, flexible selector example and
+    `--discover --running` in `README.md`.
+  - Final validation (2026-12-23): 22 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` and `--doctor` on the real installed
+    plugin config passed without errors.
+
+### Changed
+
+- Translated `CHANGELOG.md` to English so all user-facing documentation matches
+  the English `README.md` and is accessible to an international audience.
 
 ### Fixed
 
-- Correções de documentação: seções remanescentes em português no `README.md`
-  traduzidas para inglês, adicionada seção de requisitos, link para `LICENSE`,
-  descrição atualizada de seletores flexíveis e comando de `qmllint` com
-  fallback para `/usr/share/omarchy`; pequenos ajustes de redação no
-  `CHANGELOG.md` e registro da validação final da Melhoria 3.
+- Documentation fixes: remaining Portuguese sections in `README.md` translated
+  to English, added a requirements section, linked `LICENSE`, updated the
+  flexible selector description and added a `/usr/share/omarchy` fallback to
+  the `qmllint` command; small wording fixes in `CHANGELOG.md` and recorded the
+  final validation for Improvement 3.
 
-## Progresso das melhorias (`MELHORIAS.txt`)
+## Improvement progress (`MELHORIAS.txt`)
 
-- [x] 1. Assistente visual de configuração no popup
-- [x] 2. Comando de diagnóstico `--doctor` / `--validate`
-- [x] 3. Correspondência flexível de janelas por aplicativo
-- [ ] 4. Templates, presets e pré-visualização
-- [ ] 5. CI no GitHub Actions
-- [ ] 6. Versionamento, changelog e releases
-- [ ] 7. Mais idiomas
-- [ ] 8. Mais ações no popup
-- [ ] 9. Versionamento/migração do schema da configuração
-- [ ] 10. Documentação de soluções de problemas
+- [x] 1. Visual setup wizard in the popup
+- [x] 2. Diagnostics command `--doctor` / `--validate`
+- [x] 3. Flexible window matching per application
+- [ ] 4. Templates, presets and preview
+- [ ] 5. CI with GitHub Actions
+- [ ] 6. Versioning, changelog and releases
+- [ ] 7. More languages
+- [ ] 8. More actions in the popup
+- [ ] 9. Config schema versioning/migration
+- [ ] 10. Troubleshooting documentation
 
 ## [1.0.0] - 2026-12-23
 
 ### Added
 
-- Versão base do plugin `ltm.workspace-launcher` com lançamento idempotente de
-  apps em workspaces silenciosos a partir da barra do Omarchy.
-- Configuração JSON validada, perfis múltiplos, `matchTitle`,
-  `enforceWorkspace`, `keybind` integrado e geração/sincronização automática de
-  regras Lua do Hyprland.
-- Autodescoberta de apps via `.desktop` (`--discover`), criação inicial de
-  configuração (`--init`), status no popup e suporte a `en`/`pt-BR`.
+- Base version of the `ltm.workspace-launcher` plugin with idempotent app
+  launching into silent workspaces from the Omarchy bar.
+- Validated JSON configuration, multiple profiles, `matchTitle`,
+  `enforceWorkspace`, integrated `keybind` and automatic generation/sync of
+  Hyprland Lua rules.
+- App autodiscovery via `.desktop` (`--discover`), initial configuration
+  creation (`--init`), popup status and `en`/`pt-BR` support.
