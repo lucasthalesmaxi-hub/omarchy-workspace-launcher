@@ -93,6 +93,23 @@ BarWidget {
       return []
     }
   }
+  readonly property string badgeMode: {
+    var raw = root.setting("badge", "Count")
+    if (typeof raw !== "string") return "Count"
+    var clean = raw.trim().toLowerCase()
+    if (clean === "count") return "Count"
+    if (clean === "dot") return "Dot"
+    if (clean === "highlight") return "Highlight"
+    if (clean === "none") return "None"
+    return "Count"
+  }
+  readonly property bool alertHighlightEnabled: {
+    var raw = root.setting("alertHighlight", true)
+    if (typeof raw === "boolean") return raw
+    if (typeof raw === "string") return !/^(false|0|no|off)$/i.test(raw.trim())
+    return true
+  }
+  readonly property string rulesPath: root.configHome + "/hypr/workspace-launcher.lua"
 
   property var rootApps: []
   property var profiles: []
@@ -132,7 +149,30 @@ BarWidget {
   property int serviceResolveTries: 0
   property var serviceListener: null
   property bool statusRefreshing: false
+  property bool localStatusLoaded: false
+  property string statusError: ""
+  property bool localRulesPresent: false
   readonly property bool statusBusy: root.svc ? root.svc.refreshing === true : root.statusRefreshing
+  readonly property string statusErrorCode: root.svc ? String(root.svc.lastError || "") : root.statusError
+  readonly property bool configAlert: root.statusErrorCode !== "" && root.statusErrorCode !== "no_config" && root.statusErrorCode !== "empty_config"
+  readonly property bool missingAlert: root.svc ? root.svc.missingExecutableCount > 0 : root.localWarningCount("missing_executable") > 0
+  readonly property bool rulesAlert: root.svc
+    ? root.svc.rulesAlert === true
+    : (!root.localRulesPresent && root.localStatusLoaded && root.localTotalCount > 0)
+  readonly property bool alertActive: root.alertHighlightEnabled && (root.configAlert || root.missingAlert || root.rulesAlert)
+  readonly property int badgeTotal: root.svc ? root.svc.totalCount : (root.localStatusLoaded ? root.localTotalCount : 0)
+  readonly property int badgeOpen: root.svc ? root.svc.openCount : (root.localStatusLoaded ? root.localOpenCount : 0)
+  readonly property bool badgeIncomplete: root.badgeTotal > 0 && root.badgeOpen < root.badgeTotal
+  readonly property string badgeCountText: root.badgeMode === "Count" && !root.vertical && root.badgeTotal > 0
+    ? Commons.I18n.formatNumber(root.badgeOpen) + "/" + Commons.I18n.formatNumber(root.badgeTotal)
+    : ""
+  readonly property bool badgeHighlightActive: root.badgeMode === "Highlight" && root.badgeIncomplete
+  readonly property bool badgeDotVisible: root.badgeMode === "Dot" && (root.badgeIncomplete || root.alertActive)
+  readonly property int localOpenCount: root.localStatusCount("open")
+  readonly property int localTotalCount: root.localStatusLoaded ? Object.keys(root.appStatuses || {}).length : 0
+  readonly property color urgentColor: root.bar ? root.bar.urgent : Commons.Color.urgent
+  readonly property real badgeGap: Style.space(4)
+  readonly property real badgeIconPad: (Style.bar.iconSlot - Style.bar.iconCanvas) / 2
   readonly property var statusArgsList: {
     var args = []
     if (root.configuredPath !== "") {
@@ -232,10 +272,18 @@ BarWidget {
     for (var i = 0; i < root.parsedApps.length; i++) {
       names.push(root.neutralizeMarkup(root.parsedApps[i].name))
     }
-    if (root.profiles.length > 0) {
-      return strings.t("tooltip.profileWithApps").arg(root.neutralizeMarkup(root.activeProfileName)).arg(names.join(", "))
+    var base = root.profiles.length > 0
+      ? strings.t("tooltip.profileWithApps").arg(root.neutralizeMarkup(root.activeProfileName)).arg(names.join(", "))
+      : strings.t("tooltip.withApps").arg(names.join(", "))
+    if (root.badgeTotal > 0) {
+      base += " · " + strings.t("tooltip.liveCount")
+        .arg(Commons.I18n.formatNumber(root.badgeOpen))
+        .arg(Commons.I18n.formatNumber(root.badgeTotal))
     }
-    return strings.t("tooltip.withApps").arg(names.join(", "))
+    if (root.configAlert) base += " · " + strings.t("tooltip.alertConfig")
+    if (root.missingAlert) base += " · " + strings.t("tooltip.alertMissing")
+    if (root.rulesAlert) base += " · " + strings.t("tooltip.alertRules")
+    return base
   }
 
   function expandPath(value) {
@@ -391,6 +439,8 @@ BarWidget {
     root.defaultProfileName = ""
     root.appStatuses = ({})
     root.appWarnings = ({})
+    root.localStatusLoaded = false
+    root.statusError = ""
   }
 
   function writeActiveProfile(name) {
@@ -410,6 +460,8 @@ BarWidget {
     root.profileStateName = profile.name
     root.appStatuses = ({})
     root.appWarnings = ({})
+    root.localStatusLoaded = false
+    root.statusError = ""
     root.closeEditApp()
     root.cancelRemoveApp()
     root.writeActiveProfile(profile.name)
@@ -585,6 +637,40 @@ BarWidget {
     root.actionError = ""
   }
 
+  function localWarningCount(code) {
+    var map = root.appWarnings || {}
+    var count = 0
+    for (var key in map) {
+      var list = map[key]
+      if (Array.isArray(list) && list.indexOf(code) !== -1) count++
+    }
+    return count
+  }
+
+  function localStatusCount(status) {
+    var map = root.appStatuses || {}
+    var count = 0
+    for (var key in map) {
+      if (String(map[key]) === status) count++
+    }
+    return count
+  }
+
+  function handleBarPress(mouseButton) {
+    if (mouseButton === Qt.RightButton) {
+      root.popupOpen = !root.popupOpen
+    } else if (mouseButton === Qt.MiddleButton) {
+      root.cycleProfile(1)
+    } else if (mouseButton === Qt.LeftButton) {
+      root.popupOpen = false
+      root.launchSetup(false)
+    }
+  }
+
+  function handleBarWheel(delta) {
+    if (root.profiles.length >= 2 && delta !== 0) root.cycleProfile(delta < 0 ? 1 : -1)
+  }
+
   function warningsFor(name) {
     var key = String(name || "")
     var map = root.svc ? root.svc.warnings : root.appWarnings
@@ -694,6 +780,8 @@ BarWidget {
     root.actionError = ""
     root.appStatuses = ({})
     root.appWarnings = ({})
+    root.localStatusLoaded = false
+    root.statusError = ""
     configFile.reload()
     configReloadTimer.restart()
     statusRefreshTimer.restart()
@@ -1029,30 +1117,64 @@ BarWidget {
   function applyStatus(raw) {
     var map = {}
     var warnings = {}
+    var text = String(raw || "[]")
+    if (text.length > 262144) {
+      root.appStatuses = map
+      root.appWarnings = warnings
+      root.localStatusLoaded = false
+      root.statusError = "invalid_status"
+      return
+    }
+    var parsed
     try {
-      var parsed = JSON.parse(String(raw || "[]"))
-      var list = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.apps) ? parsed.apps : [])
-      var allowed = ["open", "launching", "missing", "unknown", "closed"]
-      for (var i = 0; i < list.length; i++) {
-        var item = list[i]
-        if (!item || typeof item !== "object") continue
-        var name = typeof item.name === "string" ? item.name : ""
-        var status = typeof item.status === "string" ? item.status : ""
-        if (!name || allowed.indexOf(status) === -1) continue
-        map[name] = status
-        var w = []
-        if (Array.isArray(item.warnings)) {
-          for (var j = 0; j < item.warnings.length; j++) {
-            if (item.warnings[j] === "missing_executable" || item.warnings[j] === "unknown_class") {
-              w.push(item.warnings[j])
-            }
+      parsed = JSON.parse(text)
+    } catch (e) {
+      root.appStatuses = map
+      root.appWarnings = warnings
+      root.localStatusLoaded = false
+      root.statusError = "invalid_status"
+      return
+    }
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.error === "string") {
+      root.appStatuses = map
+      root.appWarnings = warnings
+      root.localStatusLoaded = false
+      root.statusError = parsed.error.slice(0, 200)
+      return
+    }
+    var list = null
+    if (Array.isArray(parsed)) list = parsed
+    else if (parsed && typeof parsed === "object" && Array.isArray(parsed.apps)) list = parsed.apps
+    if (!Array.isArray(list)) {
+      root.appStatuses = map
+      root.appWarnings = warnings
+      root.localStatusLoaded = false
+      root.statusError = "invalid_status"
+      return
+    }
+    var allowed = ["open", "launching", "missing", "unknown", "closed"]
+    for (var i = 0; i < list.length && i < 64; i++) {
+      var item = list[i]
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue
+      var name = typeof item.name === "string" ? item.name : ""
+      var status = typeof item.status === "string" ? item.status : ""
+      if (!name || allowed.indexOf(status) === -1) continue
+      map[name] = status
+      var w = []
+      if (Array.isArray(item.warnings)) {
+        for (var j = 0; j < item.warnings.length; j++) {
+          if (item.warnings[j] === "missing_executable" || item.warnings[j] === "unknown_class") {
+            if (w.indexOf(item.warnings[j]) === -1) w.push(item.warnings[j])
           }
         }
-        if (w.length > 0) warnings[name] = w
       }
-    } catch (e) {}
+      if (w.length > 0) warnings[name] = w
+    }
     root.appStatuses = map
     root.appWarnings = warnings
+    root.localStatusLoaded = true
+    root.statusError = ""
+    rulesFile.reload()
   }
 
   function statusFor(name) {
@@ -1099,8 +1221,18 @@ BarWidget {
     }
   }
 
-  implicitWidth: root.vertical ? root.barSize : Math.max(button.implicitWidth, Style.space(26))
+  implicitWidth: root.vertical ? root.barSize
+    : (root.badgeCountText !== ""
+      ? badgeCountButton.x + badgeCountButton.width
+      : Math.max(button.implicitWidth, Style.space(26)))
   implicitHeight: root.vertical ? Math.max(button.implicitHeight, Style.space(26)) : root.barSize
+
+  TextMetrics {
+    id: badgeCountMetrics
+    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+    font.pixelSize: Style.bar.iconFont
+    text: root.badgeCountText
+  }
 
   Translations {
     id: strings
@@ -1128,6 +1260,16 @@ BarWidget {
       root.profileStateName = value
     }
     onLoadFailed: root.profileStateName = ""
+    onFileChanged: reload()
+  }
+
+  FileView {
+    id: rulesFile
+    path: root.rulesPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.localRulesPresent = true
+    onLoadFailed: root.localRulesPresent = false
     onFileChanged: reload()
   }
 
@@ -1320,12 +1462,11 @@ BarWidget {
     fontSize: Style.font.body
     slotSize: Style.bar.iconSlot
     text: root.iconGlyph
-    active: root.popupOpen
+    active: root.popupOpen || root.alertActive || root.badgeHighlightActive
+    activeColor: (root.alertActive || root.popupOpen) ? root.urgentColor : Commons.Color.accent
     tooltipText: root.computedTooltip
 
-    x: root.vertical ? 0
-      : (root.fixedEdge === "start" ? 0
-        : (root.fixedEdge === "end" ? root.width - width : (root.width - width) / 2))
+    x: 0
     y: root.vertical
       ? (root.fixedEdge === "start" ? 0
         : (root.fixedEdge === "end" ? root.height - height : (root.height - height) / 2))
@@ -1334,18 +1475,46 @@ BarWidget {
     height: root.vertical ? implicitHeight : root.barSize
 
     onPressed: function(mouseButton) {
-      if (mouseButton === Qt.RightButton) {
-        root.popupOpen = !root.popupOpen
-      } else if (mouseButton === Qt.MiddleButton) {
-        root.cycleProfile(1)
-      } else if (mouseButton === Qt.LeftButton) {
-        root.popupOpen = false
-        root.launchSetup(false)
-      }
+      root.handleBarPress(mouseButton)
     }
     onWheelMoved: function(delta) {
-      if (root.profiles.length >= 2 && delta !== 0) root.cycleProfile(delta < 0 ? 1 : -1)
+      root.handleBarWheel(delta)
     }
+  }
+
+  WidgetButton {
+    id: badgeCountButton
+    x: Style.bar.iconCanvas + root.badgeGap
+    anchors.top: parent.top
+    anchors.bottom: parent.bottom
+    visible: root.badgeCountText !== ""
+    bar: root.bar
+    text: root.badgeCountText
+    fontSize: Style.bar.iconFont
+    foreground: root.barForeground
+    fixedWidth: badgeCountMetrics.advanceWidth + root.badgeIconPad * 2
+    active: root.badgeIncomplete || root.alertActive
+    activeColor: root.alertActive ? root.urgentColor : Commons.Color.accent
+    tooltipText: root.computedTooltip
+    onPressed: function(mouseButton) {
+      root.handleBarPress(mouseButton)
+    }
+    onWheelMoved: function(delta) {
+      root.handleBarWheel(delta)
+    }
+  }
+
+  Rectangle {
+    id: liveDot
+    visible: root.badgeDotVisible
+    anchors.right: button.right
+    anchors.rightMargin: Style.space(3)
+    anchors.top: button.top
+    anchors.topMargin: Style.space(5)
+    width: Style.space(6)
+    height: width
+    radius: width / 2
+    color: root.alertActive ? root.urgentColor : Commons.Color.accent
   }
 
   PopupCard {

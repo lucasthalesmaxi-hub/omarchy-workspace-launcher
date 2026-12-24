@@ -1719,9 +1719,9 @@ grep -Fq 'enforceWorkspace' "$ROOT/README.md"
 
 echo "29) Test declarative widget settings (manifest defaults/schema, overrides)"
 jq -e '.barWidget.defaults | type == "object"' "$ROOT/manifest.json" >/dev/null
-jq -e '.barWidget.schema | type == "array" and length == 8' "$ROOT/manifest.json" >/dev/null
-jq -e '(.barWidget.defaults | keys | length) == 8' "$ROOT/manifest.json" >/dev/null
-for SETTING_KEY in configPath icon tooltip notify launchGraceSeconds keybind defaultProfile apps; do
+jq -e '.barWidget.schema | type == "array" and length == 10' "$ROOT/manifest.json" >/dev/null
+jq -e '(.barWidget.defaults | keys | length) == 10' "$ROOT/manifest.json" >/dev/null
+for SETTING_KEY in configPath icon tooltip notify launchGraceSeconds keybind defaultProfile apps badge alertHighlight; do
   jq -e --arg key "$SETTING_KEY" '.barWidget.defaults | has($key)' "$ROOT/manifest.json" >/dev/null
   jq -e --arg key "$SETTING_KEY" '[.barWidget.schema[] | select(.key == $key)] | length == 1' "$ROOT/manifest.json" >/dev/null
   jq -e --arg key "$SETTING_KEY" '
@@ -1923,5 +1923,53 @@ if SVC_ERR="$("$LAUNCH" --config "$TMP/service-missing-config.json" --status --l
   exit 1
 fi
 jq -e '.error == "no_config"' <<<"$SVC_ERR" >/dev/null
+
+echo "31) Test live bar badge, alert highlight and badge settings"
+jq -e '.barWidget.defaults.badge == "Count" and .barWidget.defaults.alertHighlight == true' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "badge") | .type == "enum" and .defaultValue == "Count" and (.options == ["Count", "Dot", "Highlight", "None"])' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "alertHighlight") | .type == "boolean" and .defaultValue == true' "$ROOT/manifest.json" >/dev/null
+grep -Fq 'readonly property string badgeMode' "$ROOT/BarWidget.qml"
+grep -Fq 'readonly property bool alertHighlightEnabled' "$ROOT/BarWidget.qml"
+grep -Fq 'root.setting("badge"' "$ROOT/BarWidget.qml"
+grep -Fq 'root.setting("alertHighlight"' "$ROOT/BarWidget.qml"
+grep -Fq 'badgeCountText' "$ROOT/BarWidget.qml"
+grep -Fq 'badgeIncomplete' "$ROOT/BarWidget.qml"
+grep -Fq 'badgeHighlightActive' "$ROOT/BarWidget.qml"
+grep -Fq 'badgeDotVisible' "$ROOT/BarWidget.qml"
+grep -Fq 'alertActive' "$ROOT/BarWidget.qml"
+grep -Fq 'configAlert' "$ROOT/BarWidget.qml"
+grep -Fq 'missingAlert' "$ROOT/BarWidget.qml"
+grep -Fq 'rulesAlert' "$ROOT/BarWidget.qml"
+grep -Fq 'id: badgeCountButton' "$ROOT/BarWidget.qml"
+grep -Fq 'id: liveDot' "$ROOT/BarWidget.qml"
+grep -Fq 'Commons.I18n.formatNumber(root.badgeOpen)' "$ROOT/BarWidget.qml"
+grep -Fq 'readonly property bool configAlert' "$ROOT/BarWidget.qml"
+grep -Fq 'localStatusLoaded' "$ROOT/BarWidget.qml"
+grep -Fq 'localRulesPresent' "$ROOT/BarWidget.qml"
+grep -Fq 'function localWarningCount(code)' "$ROOT/BarWidget.qml"
+grep -Fq 'function localStatusCount(status)' "$ROOT/BarWidget.qml"
+grep -Fq 'root.statusError' "$ROOT/BarWidget.qml"
+grep -Fq 'tooltip.liveCount' "$ROOT/BarWidget.qml"
+grep -Fq 'tooltip.alertConfig' "$ROOT/BarWidget.qml"
+grep -Fq 'tooltip.alertMissing' "$ROOT/BarWidget.qml"
+grep -Fq 'tooltip.alertRules' "$ROOT/BarWidget.qml"
+grep -Fq 'rulesPath' "$ROOT/Service.qml"
+grep -Fq 'readonly property bool rulesAlert' "$ROOT/Service.qml"
+grep -Fq 'id: rulesFile' "$ROOT/Service.qml"
+grep -Fq 'missingExecutableCount' "$ROOT/Service.qml"
+grep -Fq 'unknownClassCount' "$ROOT/Service.qml"
+grep -Fq 'function countWarningCode(code)' "$ROOT/Service.qml"
+grep -Fq 'rulesFile.reload()' "$ROOT/Service.qml"
+for I18N_FILE in "$ROOT"/i18n/*.json; do
+  for BADGE_KEY in tooltip.liveCount tooltip.alertConfig tooltip.alertMissing tooltip.alertRules; do
+    jq -e --arg key "$BADGE_KEY" 'has($key)' "$I18N_FILE" >/dev/null
+  done
+done
+grep -Fq 'Future 3' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 3. Live badge/indicator on the bar icon' "$ROOT/CHANGELOG.md"
+grep -Fq '| `badge` |' "$ROOT/README.md"
+grep -Fq '| `alertHighlight` |' "$ROOT/README.md"
+grep -Fq 'omarchy bar set ltm.workspace-launcher badge Dot' "$ROOT/README.md"
+grep -Fq 'omarchy bar set ltm.workspace-launcher alertHighlight false --json' "$ROOT/README.md"
 
 echo "All tests passed."

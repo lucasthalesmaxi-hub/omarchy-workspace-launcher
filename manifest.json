@@ -29,7 +29,9 @@
       "launchGraceSeconds": 20,
       "keybind": "",
       "defaultProfile": "",
-      "apps": ""
+      "apps": "",
+      "badge": "Count",
+      "alertHighlight": true
     },
     "schema": [
       {
@@ -90,6 +92,26 @@
         "label": "Apps (advanced JSON)",
         "defaultValue": "",
         "description": "Optional JSON array of app entries overriding the root apps list in workspace-launcher.json (profiles still take precedence). The popup and setup wizard remain the primary editor for apps."
+      },
+      {
+        "key": "badge",
+        "type": "enum",
+        "label": "Bar badge",
+        "options": [
+          "Count",
+          "Dot",
+          "Highlight",
+          "None"
+        ],
+        "defaultValue": "Count",
+        "description": "Live indicator on the bar icon: Count shows open/total apps next to the icon, Dot draws an accent dot when apps are missing, Highlight colors the icon accent while apps are missing, and None turns the badge off. Alerts still use the urgent color when enabled."
+      },
+      {
+        "key": "alertHighlight",
+        "type": "boolean",
+        "label": "Alert highlight",
+        "defaultValue": true,
+        "description": "Color the bar icon with the urgent color when the config/status is broken, a configured executable is missing or the Hyprland rules file has not been generated."
       }
     ]
   }

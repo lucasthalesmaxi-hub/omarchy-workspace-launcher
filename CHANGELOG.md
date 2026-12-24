@@ -158,6 +158,37 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
     `omarchy plugin validate .`, `qmllint` on both QML files, `omarchy agent
     look plugin .`, and an offscreen Quickshell harness loading `Service.qml`
     and exercising `configure()` / live status / error states passed locally.
+- **Future 3 — Live badge and alert indicator on the bar icon**
+  - New manifest widget settings `badge` (`enum`: `Count`, `Dot`,
+    `Highlight`, `None`; default `Count`) and `alertHighlight` (`boolean`;
+    default `true`) with defaults/schema entries and README documentation.
+  - `BarWidget.qml` now renders live state on the bar icon: `Count` shows a
+    localized `open/total` text next to the icon (using
+    `Commons.I18n.formatNumber`, hidden on vertical bars), `Dot` overlays an
+    accent dot while apps are not all open, and `Highlight` colors the icon in
+    the accent color. The icon turns the theme's urgent color when an alert is
+    active and `alertHighlight` is enabled.
+  - Alert conditions reuse the shared service counters and `--status`
+    warnings: broken config/status (`invalid_config`, `profile_not_found`,
+    `status_failed`, `invalid_status`; unconfigured `no_config`/`empty_config`
+    is not treated as an error), missing executable
+    (`missingExecutableCount`), and missing generated rules file
+    `~/.config/hypr/workspace-launcher.lua` while apps are configured.
+  - `Service.qml` now watches the generated rules file via `FileView`
+    (`rulesPath`, `rulesPresent`, `rulesAlert`, re-checked after every status
+    refresh) and exposes `missingExecutableCount` / `unknownClassCount`
+    helpers. The widget's local fallback status path computes the same counts
+    and alerts from its own `applyStatus()` state and local rules `FileView`.
+  - Tooltip appends the live `open/total` summary and alert reason; new
+    localized keys `tooltip.liveCount`, `tooltip.alertConfig`,
+    `tooltip.alertMissing` and `tooltip.alertRules` in `en`, `pt-BR` and `es`.
+  - Block 29 updated for the 10 manifest settings and new block 31 validates
+    the badge schema/options, QML/Service hooks, i18n keys and README/CHANGELOG
+    markers.
+  - Final validation (2026-12-24): 31 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` on `BarWidget.qml` and
+    `Service.qml`, `omarchy agent look plugin .`, and a Quickshell offscreen
+    harness exercising live badge/alert states passed locally.
 
 ### Changed
 
@@ -350,7 +381,7 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 - [x] 1. Declarative settings in the manifest (defaults + schema)
 - [x] 2. Background service (`kind: service` + `keepLoaded`)
-- [ ] 3. Live badge/indicator on the bar icon
+- [x] 3. Live badge/indicator on the bar icon
 - [ ] 4. Searchable popup with keyboard navigation
 - [ ] 5. Shell/menu integration and full settings window
 - [ ] 6. One-command support report (`--support-report`)

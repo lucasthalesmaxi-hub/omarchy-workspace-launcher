@@ -35,6 +35,13 @@ Item {
     return path.replace(/\/+$/, "")
   }
   readonly property string launcherScript: root.pluginDir + "/bin/launch-setup"
+  readonly property string homeDir: Quickshell.env("HOME") || ""
+  readonly property string configHome: {
+    var xdg = String(Quickshell.env("XDG_CONFIG_HOME") || "").trim()
+    if (xdg !== "" && xdg.charAt(0) === "/") return xdg.replace(/\/+$/, "")
+    return root.homeDir + "/.config"
+  }
+  readonly property string rulesPath: root.configHome + "/hypr/workspace-launcher.lua"
   readonly property int refreshIntervalMs: 10000
   readonly property int maxStatusBytes: 262144
   readonly property int maxStatusEntries: 64
@@ -57,14 +64,18 @@ Item {
   property bool hasLoaded: false
   property real lastUpdatedAt: 0
   property bool statusStarted: false
+  property bool rulesPresent: false
 
   readonly property int totalCount: root.items.length
   readonly property int openCount: root.countStatus("open")
   readonly property int launchingCount: root.countStatus("launching")
   readonly property int missingCount: root.countStatus("missing")
   readonly property int warningItemCount: root.countWarnings()
+  readonly property int missingExecutableCount: root.countWarningCode("missing_executable")
+  readonly property int unknownClassCount: root.countWarningCode("unknown_class")
   readonly property bool hasWarnings: root.warningItemCount > 0
-  readonly property bool hasProblems: root.lastError !== "" || root.hasWarnings
+  readonly property bool rulesAlert: !root.rulesPresent && root.hasLoaded && root.totalCount > 0
+  readonly property bool hasProblems: root.lastError !== "" || root.hasWarnings || root.rulesAlert
 
   function countStatus(status) {
     var count = 0
@@ -79,6 +90,15 @@ Item {
     for (var i = 0; i < root.items.length; i++) {
       var item = root.items[i]
       if (item && Array.isArray(item.warnings) && item.warnings.length > 0) count++
+    }
+    return count
+  }
+
+  function countWarningCode(code) {
+    var count = 0
+    for (var i = 0; i < root.items.length; i++) {
+      var item = root.items[i]
+      if (item && Array.isArray(item.warnings) && item.warnings.indexOf(code) !== -1) count++
     }
     return count
   }
@@ -214,10 +234,21 @@ Item {
     root.lastError = ""
     root.hasLoaded = true
     root.lastUpdatedAt = Date.now()
+    rulesFile.reload()
   }
 
   Component.onCompleted: ServiceLink.register(root)
   Component.onDestruction: ServiceLink.unregister(root)
+
+  FileView {
+    id: rulesFile
+    path: root.rulesPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.rulesPresent = true
+    onLoadFailed: root.rulesPresent = false
+    onFileChanged: reload()
+  }
 
   Process {
     id: statusProcess

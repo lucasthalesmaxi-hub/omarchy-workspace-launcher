@@ -23,6 +23,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
 - **Declarative widget settings:** `manifest.json` exposes `barWidget.defaults` and `barWidget.schema` for `configPath`, `icon`, `tooltip`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile` and advanced JSON `apps`, readable and writable with `omarchy bar set ltm.workspace-launcher ...` and available to Omarchy's settings UI. Explicit widget settings override `workspace-launcher.json`; unset fields keep using the config file.
 - **Live status service (`Service.qml`):** a single `kind: service` instance with `keepLoaded: true` is shared by every monitor/bar widget. It polls `bin/launch-setup --status` every 10 seconds and keeps sanitized per-app statuses, warnings and counters in memory, refreshing immediately after launches, app edits/removals, on popup open when stale and on manual refresh. A widget falls back to its original on-demand status process if the shell cannot provide the service.
+- **Live bar badge and alerts:** the bar icon reflects live state with a `Count` badge (`open/total`), an accent `Dot`, an accent `Highlight`, or `None`, and turns urgent when the config/status is broken, a configured executable is missing or `hyprland` rules have not been generated. The tooltip includes the live `open/total` summary and the alert reason; both are configurable via the `badge` and `alertHighlight` widget settings.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
 - **In-popup app management:** edit any app's **name**, **workspace** and **window class**, remove an app (with confirmation), force-relaunch an app that is already open, refresh status on demand, and see warnings when an app's **executable is missing** or its **window class is not configured** — every change is saved through the same validation, backup and atomic-write path as the CLI.
 - **Localized (`i18n/`):** ships with English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`), following Omarchy's language live with English as fallback; `bin/launch-setup --lang en|pt|pt-BR|es` overrides notification language.
@@ -334,6 +335,8 @@ overrides the matching value from the JSON config. Fields left unset keep using
 | `keybind` | string | `""` | Overrides the root `keybind` when `launch-setup` auto-syncs the Lua rules for the default config. An explicit empty value disables the generated bind. |
 | `defaultProfile` | string | `""` | Overrides `defaultProfile` from the config when no active profile is saved. |
 | `apps` | string (JSON) | `""` | Advanced: a non-empty JSON array overriding the root `apps` list (profiles still take precedence). While active, inline edit/remove buttons are hidden because they edit the config file; use the popup/wizard or the JSON config to manage apps. |
+| `badge` | enum (`Count`, `Dot`, `Highlight`, `None`) | `Count` | Live indicator on the bar icon. `Count` shows `open/total` next to the icon (hidden on vertical bars), `Dot` draws an accent dot while apps are missing, `Highlight` colors the icon accent while apps are missing, `None` disables the badge. Alerts still use the urgent color when enabled. |
+| `alertHighlight` | boolean | `true` | Colors the icon in the urgent color when the config/status is broken, a configured executable is missing or the generated `~/.config/hypr/workspace-launcher.lua` file is absent while apps are configured. |
 
 Scalar values are regular strings unless `--json` is passed; use `--json` for
 booleans, integers and the `apps` JSON array:
@@ -347,6 +350,8 @@ omarchy bar set ltm.workspace-launcher launchGraceSeconds 30 --json
 omarchy bar set ltm.workspace-launcher keybind "SUPER + SHIFT + W"
 omarchy bar set ltm.workspace-launcher defaultProfile "Work"
 omarchy bar set ltm.workspace-launcher apps '[{"name":"Chrome","command":["/usr/bin/google-chrome-stable"],"class":"google-chrome","workspace":1}]' --json
+omarchy bar set ltm.workspace-launcher badge Dot
+omarchy bar set ltm.workspace-launcher alertHighlight false --json
 ```
 
 Invalid values (wrong type, out-of-range grace period, malformed keybind or
@@ -386,7 +391,11 @@ What the service does:
   `warnings` (name → warning list), `items` (name, status, workspace, warnings),
   `lastError`, `hasLoaded`, `lastUpdatedAt`, `refreshing` and counters such as
   `totalCount`, `openCount`, `launchingCount`, `missingCount`,
-  `warningItemCount` and `hasProblems`.
+  `warningItemCount`, `missingExecutableCount`, `unknownClassCount`,
+  `rulesAlert`, `hasProblems`.
+- It watches the generated rules file (`~/.config/hypr/workspace-launcher.lua`,
+  honoring `XDG_CONFIG_HOME`) and exposes `rulesPresent` / `rulesAlert`; the
+  file is also re-checked after every successful status refresh.
 - It polls every 10 seconds (`refreshIntervalMs`) while configured, and the
   widget requests an immediate refresh after launches/relaunches, after inline
   edits/removals or wizard saves, on popup open when the snapshot is older than
@@ -404,6 +413,50 @@ service is the same tested `--status` JSON:
 
 ```bash
 ~/.config/omarchy/plugins/ltm.workspace-launcher/bin/launch-setup --status
+```
+
+### Bar badge and alert highlight
+
+The bar icon is no longer a fixed glyph. With `badge` (default `Count`):
+
+- **`Count`** — shows the live `open/total` count after the icon (for example
+  `3/5`), using accent while some apps are not open and normal bar color when
+  all are open. Hidden on vertical bars to preserve the bar thickness.
+- **`Dot`** — draws a small accent dot over the icon while any app is not open
+  (`openCount < totalCount`), plus an urgent dot when an alert is active.
+- **`Highlight`** — colors the icon in the theme accent while any app is not
+  open.
+- **`None`** — disables the badge; alert highlighting still applies when
+  `alertHighlight` is enabled.
+
+Independent of the badge mode, `alertHighlight` (default `true`) colors the
+icon in the **urgent** color when any alert condition is true:
+
+1. the status/config is broken (`invalid_config`, `profile_not_found`,
+   `status_failed`, `invalid_status`, etc. — an unconfigured fresh install
+   with `no_config`/`empty_config` is not treated as an error);
+2. a configured executable is missing (`missingExecutableCount > 0` from the
+   `--status` warnings), or
+3. the generated rules file `~/.config/hypr/workspace-launcher.lua` is missing
+   while apps are configured (detected live by `FileView`/`Service.qml` and
+   re-checked after each status refresh).
+
+The hover tooltip appends the live summary and alert reason (localized in
+`en`, `pt-BR` and `es`), for example `Launch setup: Chrome, Slack · 1/2 open ·
+Missing executable`. When the background service is unavailable, the widget
+computes the same counts and alerts from its local fallback status process
+(including watching the rules file locally). Clicking, middle-clicking and
+scrolling work identically on the icon and on the count badge.
+
+```bash
+# Choose the badge style (string enum)
+omarchy bar set ltm.workspace-launcher badge Count
+omarchy bar set ltm.workspace-launcher badge Dot
+omarchy bar set ltm.workspace-launcher badge Highlight
+omarchy bar set ltm.workspace-launcher badge None
+
+# Disable urgent alert highlighting
+omarchy bar set ltm.workspace-launcher alertHighlight false --json
 ```
 
 ### Diagnostics (`--doctor` / `--validate`)
