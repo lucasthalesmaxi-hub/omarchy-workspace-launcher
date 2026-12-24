@@ -1424,4 +1424,27 @@ if "$GEN" --config "$TMP/export-source.json" --export Work --write "$TMP/export-
 fi
 test ! -e "$TMP/export-never.lua"
 
+echo "24) Test versioning policy, manifest/changelog consistency and release metadata"
+MANIFEST_VERSION="$(jq -r '.version' "$ROOT/manifest.json")"
+[[ "$MANIFEST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+grep -Fq '## [Unreleased]' "$ROOT/CHANGELOG.md"
+UNRELEASED_LINE="$(grep -nF -m1 '## [Unreleased]' "$ROOT/CHANGELOG.md" | cut -d: -f1)"
+RELEASE_PATTERN="^## \\[${MANIFEST_VERSION}\\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$"
+RELEASE_LINE="$(grep -nE -m1 "$RELEASE_PATTERN" "$ROOT/CHANGELOG.md" | cut -d: -f1)"
+test -n "$UNRELEASED_LINE"
+test -n "$RELEASE_LINE"
+test "$UNRELEASED_LINE" -lt "$RELEASE_LINE"
+FIRST_RELEASE="$(grep -E '^## \[[0-9]+\.[0-9]+\.[0-9]+\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$' "$ROOT/CHANGELOG.md" | head -n1)"
+test "$FIRST_RELEASE" = "$(grep -E "$RELEASE_PATTERN" "$ROOT/CHANGELOG.md" | head -n1)"
+test "$(grep -cE '^## \[[0-9]+\.[0-9]+\.[0-9]+\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$' "$ROOT/CHANGELOG.md")" -ge 2
+for CHANGELOG_SECTION in Added Changed Fixed; do
+  grep -Fq "### $CHANGELOG_SECTION" "$ROOT/CHANGELOG.md"
+done
+grep -Fq -- '- [x] 6. Versioning, changelog and releases' "$ROOT/CHANGELOG.md"
+grep -Fq "[Unreleased]:" "$ROOT/CHANGELOG.md"
+grep -Fq "[$MANIFEST_VERSION]:" "$ROOT/CHANGELOG.md"
+grep -Fq '## Versioning and releases' "$ROOT/README.md"
+grep -Fq 'Semantic Versioning' "$ROOT/README.md"
+grep -Fq 'vX.Y.Z' "$ROOT/README.md"
+
 echo "All tests passed."

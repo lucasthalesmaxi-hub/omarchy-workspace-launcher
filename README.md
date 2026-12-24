@@ -5,6 +5,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 ![Workspace Launcher preview](preview.png)
 
 [![Validate](https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/actions/workflows/validate.yml/badge.svg?branch=main)](https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/actions/workflows/validate.yml)
+[![Release](https://img.shields.io/github/v/release/lucasthalesmaxi-hub/omarchy-workspace-launcher?label=release)](https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/releases)
 
 ## Features
 
@@ -318,9 +319,25 @@ The [`.github/workflows/validate.yml`](.github/workflows/validate.yml) workflow 
 
 The status badge at the top of this README reflects the latest run on `main`. You can reproduce the jobs locally with the commands above and with `docker run --rm -v "$PWD:/work:ro" archlinux:base ...` if Docker is available.
 
+## Versioning and releases
+
+This project follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`). The current version lives in [`manifest.json`](manifest.json) and the full history in [`CHANGELOG.md`](CHANGELOG.md):
+
+- **MAJOR** — incompatible changes to the configuration schema, CLI flags or plugin contract that require updating existing configs.
+- **MINOR** — backwards-compatible features such as new optional config fields, CLI flags, templates, diagnostics or localizations.
+- **PATCH** — backwards-compatible fixes, documentation and metadata updates.
+
+Every release:
+
+1. bumps `version` in `manifest.json`;
+2. moves the `[Unreleased]` entries in `CHANGELOG.md` into a dated `## [X.Y.Z] - YYYY-MM-DD` section (listing features, fixes and any schema changes);
+3. is published as an annotated `vX.Y.Z` git tag and a matching [GitHub Release](https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/releases) pointing at the release commit.
+
+Configuration compatibility is tracked separately: `schemaVersion: 1` remains current, and the optional fields added in 1.1.0 (`classAliases`, `initialClass`, `titleAliases`) do not require migrating 1.0.0 configurations.
+
 ## Changelog
 
-Changes and improvement progress are recorded in [CHANGELOG.md](CHANGELOG.md).
+Changes, release notes and improvement progress are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

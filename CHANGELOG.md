@@ -3,9 +3,21 @@
 All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
-and this project uses semantic versioning.
+and this project uses [semantic versioning](https://semver.org/): MAJOR for
+incompatible schema/CLI changes, MINOR for backwards-compatible features and
+PATCH for backwards-compatible fixes or documentation. Every release updates
+`version` in `manifest.json`, moves the entries below into a dated version
+section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ## [Unreleased]
+
+### Added
+
+### Changed
+
+### Fixed
+
+## [1.1.0] - 2026-12-23
 
 ### Added
 
@@ -134,9 +146,36 @@ and this project uses semantic versioning.
     `actionlint`, `omarchy plugin validate .` and `qmllint` passed locally;
     the GitHub Actions **Validate** workflow passed both jobs (`Shell and
     Python tests` and `Omarchy validators`) on push to `main` (run 51482109061).
+- **Improvement 6 — Versioning, changelog and releases**
+  - Documented the semantic versioning policy in `README.md` and
+    `CHANGELOG.md`: MAJOR for incompatible schema/CLI changes, MINOR for
+    backwards-compatible features and PATCH for backwards-compatible fixes or
+    documentation.
+  - Bumped `manifest.json` `version` from `1.0.0` to `1.1.0` for the
+    backwards-compatible features delivered in improvements 1–5 (visual setup
+    wizard, `--doctor`/`--validate`, flexible window matching, templates,
+    preview and export/import, GitHub Actions CI).
+  - Restructured `CHANGELOG.md` with a persistent `[Unreleased]` section, a
+    dated `[1.1.0] - 2026-12-23` section, schema compatibility notes, release
+    progress checkboxes and compare/release links; marked Improvement 6 as
+    completed.
+  - Added block 24 to `tests/test-scripts.sh` to validate semantic version
+    format, manifest/changelog version consistency, dated release headings,
+    `[Unreleased]`/`Added`/`Changed`/`Fixed` sections and README versioning
+    documentation.
+  - Published the `v1.1.0` annotated tag and GitHub Release for this release,
+    and a retrospective `v1.0.0` tag and GitHub Release at the base 1.0.0
+    commit.
+  - Final validation (2026-12-23): 24 test blocks in `tests/test-scripts.sh`,
+    `omarchy plugin validate .`, `qmllint` and `--doctor` passed locally, and
+    the GitHub Actions **Validate** workflow passed both jobs on push to
+    `main`.
 
 ### Changed
 
+- Configuration schema remains `schemaVersion: 1`: the fields added in 1.1.0
+  (`classAliases`, `initialClass`, `titleAliases`) are optional, so existing
+  1.0.0 configurations remain valid without migration.
 - Translated `CHANGELOG.md` to English so all user-facing documentation matches
   the English `README.md` and is accessible to an international audience.
 
@@ -155,7 +194,7 @@ and this project uses semantic versioning.
 - [x] 3. Flexible window matching per application
 - [x] 4. Templates, presets and preview
 - [x] 5. CI with GitHub Actions
-- [ ] 6. Versioning, changelog and releases
+- [x] 6. Versioning, changelog and releases
 - [ ] 7. More languages
 - [ ] 8. More actions in the popup
 - [ ] 9. Config schema versioning/migration
@@ -172,3 +211,7 @@ and this project uses semantic versioning.
   Hyprland Lua rules.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
+
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/releases/tag/v1.0.0
