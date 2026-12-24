@@ -13,6 +13,51 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+- **Future 6 — One-command sanitized support report (`--support-report`)**
+  - New `bin/generate-hypr-rules --support-report [PATH]` flag (and
+    `--format txt|json`, `--json` alias) that writes one shareable sanitized
+    report atomically to PATH or prints it to stdout when PATH is omitted.
+    `.json` paths infer JSON; text is the default.
+  - Report contents: plugin id/version from `manifest.json`, generation
+    timestamp, uname/Python environment (no hostname/user), tools found
+    (`hyprctl`, `uwsm-app`, `notify-send`, `luac`), rules and `hyprland.lua`
+    state (exists/bytes/non-empty/requiresWorkspaceLauncher), full
+    `--doctor --json` report, sanitized config data/validation, sanitized
+    `hyprctl clients -j`, `hyprctl version` and `hyprctl configerrors`.
+  - Sanitization replaces the home directory with `~`, masks URL credentials
+    and Bearer/Basic tokens, redacts sensitive assignment values
+    (`password=`, `token=`, `secret=`, `api_key=`, ...) and sensitive command
+    flags including separate following values (`--password <value>`).
+  - Read-only for config/rules/backups; rejects combinations with other action
+    flags and rejects `--format` without `--support-report`.
+  - Block 34 of `tests/test-scripts.sh` covers JSON/text output, inference,
+    sanitization (config commands and window titles), broken config reports,
+    no side effects and flag conflicts.
+- **Future 7 — Named scenes (`scenes`) and safe backup restore**
+  - New optional top-level `scenes` list (max 16) of named independent app
+    groups `{name, icon?, apps}` validated with the same app rules and
+    per-scene workspace/class/title duplicate checks; scenes-only configs are
+    valid. `--doctor`, `--import`, `--update-*`, `--preview`/`--write` and
+    `bin/launch-setup` all understand scenes.
+  - `bin/launch-setup --scene NAME` (repeatable or comma-separated) launches or
+    inspects (`--dry-run`/`--status`, with `--app`/`--force`) only the selected
+    scene groups, deduplicated and without changing the active profile; an
+    explicit `--profile Work --scene Dev` composes profile apps plus scenes.
+  - `bin/generate-hypr-rules` always includes scene apps in generated Lua rules
+    (deduplicated across profiles and scenes, even with `--profile`).
+  - `BarWidget.qml` parses `scenes` and shows scene chips in the popup that
+    launch the scene directly; new localized key `popup.scenes` in `en`,
+    `pt-BR` and `es`.
+  - New `--list-backups` (human or `--json`, newest-first, schema-validity per
+    entry, read-only) and `--restore-backup PATH|latest` (`latest` picks the
+    newest valid backup; validates full schema, backs up current config with
+    timestamp and writes atomically; refuses missing/malformed/invalid
+    backups and same source/destination).
+  - Block 35 of `tests/test-scripts.sh` covers scene launch combinations,
+    deduplication, rules generation, scenes-only configs, doctor/import
+    validation, popup hooks, backup listing/restoration, invalid backup
+    rejection and flag conflicts.
+
 ### Changed
 
 ### Fixed
@@ -447,8 +492,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - [x] 3. Live badge/indicator on the bar icon
 - [x] 4. Searchable popup with keyboard navigation
 - [x] 5. Shell/menu integration and full settings window
-- [ ] 6. One-command support report (`--support-report`)
-- [ ] 7. Named scenes/presets and safe restore
+- [x] 6. One-command support report (`--support-report`)
+- [x] 7. Named scenes/presets and safe restore
 - [ ] 8. Reminders/scheduling
 - [ ] 9. Extra bar gestures/interactions
 - [ ] 10. Accessibility (focus, keyboard navigation, screen reader)

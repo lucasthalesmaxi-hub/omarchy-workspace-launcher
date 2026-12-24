@@ -10,6 +10,7 @@
   "popup.noMatches": "No apps match your filter.",
   "popup.keyboardHint": "↑↓ navigate · Enter launch · 1–9 quick launch · / filter · Esc close",
   "popup.settings": "Settings",
+  "popup.scenes": "Scenes",
   "settings.title": "Workspace Launcher — Settings",
   "settings.subtitle": "Edit apps, profiles and root settings in %1",
   "settings.close": "Close",

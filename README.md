@@ -26,6 +26,8 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Live bar badge and alerts:** the bar icon reflects live state with a `Count` badge (`open/total`), an accent `Dot`, an accent `Highlight`, or `None`, and turns urgent when the config/status is broken, a configured executable is missing or `hyprland` rules have not been generated. The tooltip includes the live `open/total` summary and the alert reason; both are configurable via the `badge` and `alertHighlight` widget settings.
 - **Searchable, keyboard-driven popup:** the popup has a filter field focused on open; `↑`/`↓` move the selection, `Enter` launches the selected app, `1`–`9` quick-launch the first filtered apps, `/` focuses the filter and `Esc` closes the popup (or cancels an edit/removal or closes the wizard).
 - **Settings panel + shell/menu summon:** `Settings.qml` is a `kind: panel` surface summoned with `omarchy-shell shell summon ltm.workspace-launcher` (or `omarchy-shell ltm.workspace-launcher settings|show|toggle|hide|wizard|refresh`). It edits apps and profiles through `--update-app`/`--remove-app`, edits root fields (icon, notify, launch grace, keybind, default profile) through `--update-config`, and can open the existing guided setup wizard.
+- **Sanitized support report:** `bin/generate-hypr-rules --support-report [PATH]` bundles plugin version, environment (no hostname), tools, rules/`hyprland.lua` state, `--doctor --json`, sanitized config (home paths replaced with `~`, secret flags/URL credentials/keys redacted), sanitized `hyprctl clients -j`, `hyprctl version` and `hyprctl configerrors` into one shareable `.txt` or `.json` file (`--format txt|json`, `--json`).
+- **Named scenes and safe restore:** optional top-level `scenes` groups named app sets independent of profiles (`launch-setup --scene Dev`, comma-separated/repeated scenes, compose with `--profile Work`; popup scene chips; rules include scene apps). `--list-backups [--json]` lists timestamped config backups and `--restore-backup PATH|latest` validates and restores one safely, backing up the current config first.
 - **Bar-native UX:** left-click launches missing apps; middle-click or scroll cycles profiles; right-click opens a `PopupCard` overview with profile chips, workspace badges and a launch button. Works on horizontal, vertical, and transparent bars.
 - **In-popup app management:** edit any app's **name**, **workspace** and **window class**, remove an app (with confirmation), force-relaunch an app that is already open, refresh status on demand, and see warnings when an app's **executable is missing** or its **window class is not configured** — every change is saved through the same validation, backup and atomic-write path as the CLI.
 - **Localized (`i18n/`):** ships with English (`en`), Brazilian Portuguese (`pt-BR`) and Spanish (`es`), following Omarchy's language live with English as fallback; `bin/launch-setup --lang en|pt|pt-BR|es` overrides notification language.
@@ -257,6 +259,60 @@ When `profiles` is absent or empty, the root `apps` and `icon` are used exactly 
 - The bar popup shows compact profile chips at the top when there are 2+ profiles. Clicking a chip, middle-clicking the bar icon, or scrolling over it switches profiles, updates the icon/tooltip/apps/status immediately, and persists the choice to `$XDG_STATE_HOME/omarchy-workspace-launcher/active-profile` (fallback `~/.local/state/omarchy-workspace-launcher/active-profile`).
 - CLI: `bin/launch-setup --profile Work`, `bin/launch-setup --profile Work --status`, and `bin/launch-setup --profile Work --dry-run` select a profile explicitly; an unknown name exits with code `1`.
 - `bin/generate-hypr-rules` generates rules for all profiles and deduplicates identical rules so switching profiles in the bar never requires regenerating Hyprland rules. Use `--profile Work` to generate only one profile's rules.
+
+### Named scenes (`scenes`)
+
+Scenes are named groups of apps that are **independent of the active profile**
+(useful for "Dev", "Streaming", "Meeting" groups shared across setups):
+
+```json
+{
+  "profiles": [
+    {
+      "name": "Work",
+      "apps": [
+        { "name": "Slack", "command": ["/usr/bin/slack"], "class": "Slack", "workspace": 1 }
+      ]
+    }
+  ],
+  "scenes": [
+    {
+      "name": "Dev",
+      "icon": "󰅩",
+      "apps": [
+        { "name": "Editor", "command": ["/usr/bin/code"], "class": "code", "workspace": 2 },
+        { "name": "Terminal", "command": ["/usr/bin/alacritty"], "class": "Alacritty", "workspace": 3 }
+      ]
+    },
+    {
+      "name": "Streaming",
+      "apps": [
+        { "name": "OBS", "command": ["/usr/bin/obs"], "class": "obs", "workspace": 4 }
+      ]
+    }
+  ]
+}
+```
+
+- Each scene requires a unique `name` (1–40 chars, no control characters),
+  optional `icon`, and `apps` using the same format/validation as profiles/root
+  apps; up to 16 scenes are allowed and each list has the usual per-list
+  duplicate workspace/class/title checks. A config with only `scenes` (no root
+  `apps`/`profiles`) is valid.
+- `bin/launch-setup --scene Dev [--dry-run|--status]` launches/checks only the
+  scene's apps, without switching the active profile; `--scene Dev,Streaming`
+  or repeated `--scene Dev --scene Streaming` launches the union of scenes
+  (deduplicated). Combine with an explicit profile with
+  `--profile Work --scene Dev` to compose the profile apps plus the scenes.
+  `--app`, `--force`, `--dry-run` and `--status` work with scenes as usual; an
+  unknown scene exits with code `1` (`{"error":"scene_not_found",...}` in JSON
+  modes).
+- In the bar popup, configured scenes appear as chips under the profile chips;
+  clicking a scene chip launches that scene immediately (without the active
+  profile).
+- `bin/generate-hypr-rules` always includes scene apps in the generated Lua
+  rules (deduplicated across profiles and scenes), and `--doctor`/`--import`/
+  `--update-*` validate `scenes` with the same schema checks.
 
 ### Managing apps from the popup and CLI
 
@@ -538,7 +594,7 @@ GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
 
 - config file existence/readability, valid JSON and schema validation (`notify`,
   `icon`, `launchGraceSeconds`, `keybind`, `defaultProfile`, `apps`, `profiles`,
-  `configVersion`);
+  `scenes`, `configVersion`);
 - invalid or duplicate workspaces, duplicate class selectors (`class`,
   `classAliases`, `initialClass`) and duplicate titles (`matchTitle`,
   `titleAliases`) within each app list, plus invalid alias arrays/entries;
@@ -552,6 +608,80 @@ Errors fail with exit code `1`; warnings (such as missing generated rules,
 missing `hyprland.lua` require, or optional tools not installed) are shown but
 do not fail the diagnosis. `--doctor` never writes files, creates backups or
 reloads Hyprland. Use `--json` for machine-readable output in automation.
+
+### Support report (`--support-report`)
+
+Bundle everything needed to diagnose a problem into one shareable, sanitized
+artifact:
+
+```bash
+GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
+
+# Write JSON (inferred from .json), atomically
+"$GEN" --support-report ~/workspace-launcher-support.json
+
+# Write plain text to a file
+"$GEN" --support-report ~/workspace-launcher-support.txt
+
+# Print to stdout (text by default, JSON with --json or --format json)
+"$GEN" --support-report
+"$GEN" --support-report --format json --config ~/.config/omarchy/work-setup.json
+```
+
+The report includes:
+
+- plugin id/version (read from `manifest.json`) and generation timestamp;
+- uname/OS/kernel/machine and Python version (hostname/user omitted);
+- tools found (`hyprctl`, `uwsm-app`, `notify-send`, `luac`, home paths
+  replaced with `~`);
+- `workspace-launcher.lua` and `hyprland.lua` state (exists, size, non-empty,
+  `requiresWorkspaceLauncher`);
+- the full `--doctor --json` report;
+- sanitized config JSON (`config.path`, `exists`, `valid`, `error`, `data`);
+- sanitized `hyprctl clients -j`, `hyprctl version` and
+  `hyprctl configerrors`.
+
+Sanitization replaces the home directory with `~`, masks URL credentials
+(`https://<redacted>@host`), redacts `Bearer`/`Basic` tokens, sensitive
+assignment values (`password=`, `token=`, `secret=`, `api_key=`, ...), and
+sensitive command-line flags (including the following argument for
+`--password <value>` style flags). The support report is read-only for the
+config, rules and backups; it never writes or reloads anything except the
+output PATH you pass. `--support-report` cannot be combined with other action
+flags, and `--format` requires `--support-report`.
+
+### Listing and restoring backups safely
+
+Every config write (`--write`, `--init --force`, `--import`, `--update-app`,
+`--remove-app`, `--update-config`, `--migrate`, `--restore-backup`) creates a
+timestamped backup next to the config (`<name>.bak.<timestamp_ns>`). List and
+restore them:
+
+```bash
+GEN=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules
+
+# Human-readable list (newest first, valid/invalid, size, path); read-only
+"$GEN" --list-backups
+
+# Machine-readable list
+"$GEN" --list-backups --json
+
+# Restore the newest valid backup (backs up the current config first)
+"$GEN" --restore-backup latest
+
+# Restore a specific backup file
+"$GEN" --restore-backup ~/.config/omarchy/workspace-launcher.json.bak.1766...
+```
+
+`--list-backups` scans `<config>.bak.*` beside `--config` (default
+`~/.config/omarchy/workspace-launcher.json`), reports `path`, `name`, `mtime`,
+`bytes`, `valid` (full schema validation) and sorts newest-first. Invalid
+backups are shown with `valid: false` and their error. `--restore-backup
+PATH|latest` validates the chosen backup with the full config schema and
+leaves the current config untouched if the backup is missing, malformed or
+invalid; on success it backs up the current destination (timestamped) and
+writes atomically. `latest` picks the newest **valid** backup. Both flags are
+conflicts with other action flags and `--profile`.
 
 ### Configuration schema versioning and migration
 

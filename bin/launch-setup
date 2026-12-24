@@ -26,6 +26,7 @@ from pathlib import Path
 
 MAX_APPS = 32
 MAX_PROFILES = 16
+MAX_SCENES = 16
 MAX_NAME_LEN = 80
 MAX_PROFILE_NAME_LEN = 40
 MAX_MATCH_TITLE_LEN = 120
@@ -384,7 +385,34 @@ def parse_profiles(raw: dict) -> list[dict]:
     return profiles
 
 
-def load_config(path: Path) -> tuple[bool, float, list[dict], list[dict], str]:
+def parse_scenes(raw: dict) -> list[dict]:
+    scenes_raw = raw.get("scenes", None)
+    if scenes_raw is None:
+        return []
+    if not isinstance(scenes_raw, list):
+        raise ValueError("'scenes' must be a JSON array")
+    scenes: list[dict] = []
+    seen: set[str] = set()
+    for entry in scenes_raw:
+        if len(scenes) >= MAX_SCENES:
+            break
+        if not isinstance(entry, dict):
+            continue
+        name = strict_profile_name(entry.get("name"))
+        if not name or name in seen:
+            continue
+        apps_raw = entry.get("apps")
+        if not isinstance(apps_raw, list):
+            continue
+        apps = parse_app_entries(apps_raw)
+        icon_raw = entry.get("icon")
+        icon = clean_text(icon_raw, 32) if isinstance(icon_raw, str) else ""
+        seen.add(name)
+        scenes.append({"name": name, "icon": icon, "apps": apps})
+    return scenes
+
+
+def load_config(path: Path) -> tuple[bool, float, list[dict], list[dict], str, list[dict]]:
     if not path.is_file():
         raise FileNotFoundError(str(path))
     if path.stat().st_size > MAX_CONFIG_BYTES:
@@ -406,15 +434,16 @@ def load_config(path: Path) -> tuple[bool, float, list[dict], list[dict], str]:
     launch_grace = parse_launch_grace(raw.get("launchGraceSeconds", DEFAULT_LAUNCH_GRACE_SECONDS))
     apps_raw = raw.get("apps", [])
     profiles = parse_profiles(raw)
+    scenes = parse_scenes(raw)
     if not isinstance(apps_raw, list):
-        if profiles:
+        if profiles or scenes:
             root_apps = []
         else:
             raise ValueError("'apps' must be a JSON array")
     else:
         root_apps = parse_app_entries(apps_raw)
     default_profile = strict_profile_name(raw.get("defaultProfile"))
-    return notify_enabled, launch_grace, root_apps, profiles, default_profile
+    return notify_enabled, launch_grace, root_apps, profiles, default_profile, scenes
 
 
 def get_open_clients() -> list[dict] | None:
@@ -958,6 +987,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Launch configured apps idempotently into silent workspaces.")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to workspace-launcher.json")
     parser.add_argument("--profile", default=None, help="Use this profile from the config's 'profiles' list")
+    parser.add_argument("--scene", action="append", default=None, metavar="NAME", help="Launch apps from named scene(s) (repeatable or comma-separated); combine with --profile to compose groups")
     parser.add_argument("--dry-run", action="store_true", help="Print actions as JSON without launching, notifying or saving state")
     parser.add_argument("--status", action="store_true", help="Print per-app status as JSON without launching, notifying or saving state")
     parser.add_argument("--app", default=None, help="Restrict launch (or --dry-run/--status) to the app with this exact name")
@@ -1029,7 +1059,7 @@ def main() -> int:
 
     try:
         try:
-            notify_enabled, launch_grace, root_apps, profiles, default_profile = load_config(config_path)
+            notify_enabled, launch_grace, root_apps, profiles, default_profile, scenes = load_config(config_path)
         except FileNotFoundError:
             if json_output:
                 print(json.dumps({"error": "no_config", "path": str(config_path)}))
@@ -1060,7 +1090,63 @@ def main() -> int:
         if apps_override is not None:
             root_apps = apps_override
 
-        if profiles:
+        scene_names: list[str] = []
+        if args.scene:
+            for raw_scene in args.scene:
+                for part in str(raw_scene).split(","):
+                    name = part.strip()
+                    if name and name not in scene_names:
+                        scene_names.append(name)
+            if not scene_names:
+                if json_output:
+                    print(json.dumps({"error": "scene_not_found", "name": ""}))
+                else:
+                    print("Scene not found in config: (empty name)", file=sys.stderr)
+                return 1
+
+        def merge_apps(groups: list[list[dict]]) -> list[dict]:
+            merged: list[dict] = []
+            seen: set[str] = set()
+            for group in groups:
+                for app in group:
+                    key = app_key(app)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    merged.append(app)
+            return merged
+
+        if scene_names:
+            scene_groups: list[list[dict]] = []
+            for name in scene_names:
+                scene = next((item for item in scenes if item["name"] == name), None)
+                if scene is None:
+                    if json_output:
+                        print(json.dumps({"error": "scene_not_found", "name": name}))
+                    else:
+                        print(f"Scene not found in config: {sanitize_text(name)}", file=sys.stderr)
+                    return 1
+                scene_groups.append(scene["apps"])
+            if args.profile is not None:
+                if profiles:
+                    selected = next((p for p in profiles if p["name"] == args.profile), None)
+                    if selected is None:
+                        if json_output:
+                            print(json.dumps({"error": "profile_not_found", "name": args.profile}))
+                        else:
+                            print(f"Profile not found in config: {sanitize_text(str(args.profile))}", file=sys.stderr)
+                        return 1
+                    profile_apps = selected["apps"]
+                else:
+                    if json_output:
+                        print(json.dumps({"error": "profile_not_found", "name": args.profile}))
+                    else:
+                        print(f"Profile not found in config: {sanitize_text(str(args.profile))}", file=sys.stderr)
+                    return 1
+                apps = merge_apps([profile_apps] + scene_groups)
+            else:
+                apps = merge_apps(scene_groups)
+        elif profiles:
             if args.profile is not None:
                 selected = next((p for p in profiles if p["name"] == args.profile), None)
                 if selected is None:

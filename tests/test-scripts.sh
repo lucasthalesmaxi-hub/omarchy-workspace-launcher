@@ -2110,4 +2110,269 @@ fi
 cmp -s "$PANEL_CFG" "$TMP/panel-config-before-invalid.json"
 test "$(find "$TMP" -maxdepth 1 -name 'panel-config.json.bak.*' | wc -l)" -eq 2
 
+echo "34) Test sanitized support report (--support-report)"
+SUPPORT_CFG="$TMP/support-config.json"
+cat >"$SUPPORT_CFG" <<EOF
+{
+  "icon": "X",
+  "notify": false,
+  "apps": [
+    {
+      "name": "Support App",
+      "command": ["/bin/true", "--token=supersecret123", "--password", "hunter2", "https://user:pw@example.com/path", "$HOME/private-app"],
+      "class": "support.App",
+      "workspace": 1
+    }
+  ]
+}
+EOF
+cp "$SUPPORT_CFG" "$TMP/support-config-original.json"
+SUPPORT_CLIENTS="[{\"class\":\"support.App\",\"title\":\"$HOME/secret-window.txt\"}]"
+MOCK_CLIENTS="$SUPPORT_CLIENTS" "$GEN" --config "$SUPPORT_CFG" --support-report "$TMP/support-report.json" >/dev/null
+jq -e --arg version "$(jq -r .version "$ROOT/manifest.json")" '
+  .reportVersion == 1
+  and .plugin.id == "ltm.workspace-launcher"
+  and .plugin.version == $version
+  and (.environment.system | length > 0)
+  and .tools.hyprctl.found == true
+  and .tools["uwsm-app"].found == true
+  and .doctor.ok == true
+  and .config.valid == true
+  and .config.data.apps[0].command[1] == "--token=<redacted>"
+  and .config.data.apps[0].command[2] == "--password"
+  and .config.data.apps[0].command[3] == "<redacted>"
+  and (.config.data.apps[0].command[4] | startswith("https://<redacted>@example.com/"))
+  and (.config.data.apps[0].command[5] | startswith("~/private-app"))
+  and (.hyprctl.clients[0].title | startswith("~/secret-window.txt"))
+  and (.rules.rulesFile.path | type == "string")
+  and (.rules.hyprlandLua.path | type == "string")
+' "$TMP/support-report.json" >/dev/null
+! grep -Fq 'supersecret123' "$TMP/support-report.json"
+! grep -Fq 'hunter2' "$TMP/support-report.json"
+! grep -Fq 'user:pw' "$TMP/support-report.json"
+! grep -Fq "$HOME" "$TMP/support-report.json"
+cmp -s "$SUPPORT_CFG" "$TMP/support-config-original.json"
+test "$(find "$TMP" -maxdepth 1 -name 'support-config.json.bak.*' | wc -l)" -eq 0
+
+SUPPORT_TEXT="$(MOCK_CLIENTS="$SUPPORT_CLIENTS" "$GEN" --config "$SUPPORT_CFG" --support-report --format txt)"
+grep -Fq 'Support Report' <<<"$SUPPORT_TEXT"
+grep -Fq 'Config (sanitized)' <<<"$SUPPORT_TEXT"
+grep -Fq -- '--token=<redacted>' <<<"$SUPPORT_TEXT"
+! grep -Fq 'supersecret123' <<<"$SUPPORT_TEXT"
+! grep -Fq "$HOME" <<<"$SUPPORT_TEXT"
+MOCK_CLIENTS="$SUPPORT_CLIENTS" "$GEN" --config "$SUPPORT_CFG" --support-report --json | jq -e '.reportVersion == 1 and .plugin.id == "ltm.workspace-launcher"' >/dev/null
+MOCK_CLIENTS='[]' "$GEN" --config "$SUPPORT_CFG" --support-report "$TMP/support-report.txt" >/dev/null
+grep -Fq 'Support Report' "$TMP/support-report.txt"
+if MOCK_CLIENTS='[]' "$GEN" --config "$SUPPORT_CFG" --support-report "$TMP/support-report-forced.txt" --format json >/dev/null; then
+  jq -e '.reportVersion == 1' "$TMP/support-report-forced.txt" >/dev/null
+else
+  echo "expected --support-report --format json to succeed" >&2
+  exit 1
+fi
+printf '%s\n' '{"apps": [' >"$TMP/support-broken.json"
+MOCK_CLIENTS='[]' "$GEN" --config "$TMP/support-broken.json" --support-report "$TMP/support-broken-report.json" >/dev/null
+jq -e '.config.valid == false and .config.data == null and .doctor.ok == false and (.doctor.summary.errors > 0)' "$TMP/support-broken-report.json" >/dev/null
+if "$GEN" --config "$SUPPORT_CFG" --support-report --doctor >/dev/null 2>&1; then
+  echo "expected --support-report with --doctor to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$SUPPORT_CFG" --support-report --write >/dev/null 2>&1; then
+  echo "expected --support-report with --write to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$SUPPORT_CFG" --format json >/dev/null 2>&1; then
+  echo "expected --format without --support-report to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$SUPPORT_CFG" --support-report --format txt --json >/dev/null 2>&1; then
+  echo "expected --support-report --format txt --json to fail" >&2
+  exit 1
+fi
+
+echo "35) Test named scenes, rules/launch composition and safe backup restore"
+SCENES_CFG="$TMP/scenes-config.json"
+cat >"$SCENES_CFG" <<'EOF'
+{
+  "apps": [
+    { "name": "Root App", "command": ["/bin/true"], "class": "root.App", "workspace": 1 }
+  ],
+  "profiles": [
+    { "name": "Work", "apps": [
+      { "name": "Work App", "command": ["/bin/true"], "class": "work.App", "workspace": 2 }
+    ]}
+  ],
+  "scenes": [
+    { "name": "Dev", "icon": "D", "apps": [
+      { "name": "Editor", "command": ["/bin/true"], "class": "editor.App", "workspace": 3 },
+      { "name": "Terminal", "command": ["/bin/true"], "class": "term.App", "workspace": 4 }
+    ]},
+    { "name": "Streaming", "apps": [
+      { "name": "OBS", "command": ["/bin/true"], "class": "obs.App", "workspace": 5 },
+      { "name": "Editor", "command": ["/bin/true"], "class": "editor.App", "workspace": 3 }
+    ]}
+  ]
+}
+EOF
+rm -rf "$XDG_STATE_HOME/omarchy-workspace-launcher"
+SCENE_DEV="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$SCENES_CFG" --scene Dev --dry-run --lang en)"
+jq -e '[.plan[].name] == ["Editor", "Terminal"] and .launched == ["Editor", "Terminal"]' <<<"$SCENE_DEV" >/dev/null
+SCENE_COMBINED="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$SCENES_CFG" --scene Dev,Streaming --dry-run --lang en)"
+jq -e '[.plan[].name] == ["Editor", "Terminal", "OBS"]' <<<"$SCENE_COMBINED" >/dev/null
+SCENE_REPEATED="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$SCENES_CFG" --scene Dev --scene Streaming --dry-run --lang en)"
+jq -e '[.plan[].name] == ["Editor", "Terminal", "OBS"]' <<<"$SCENE_REPEATED" >/dev/null
+SCENE_WITH_PROFILE="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$SCENES_CFG" --profile Work --scene Dev --dry-run --lang en)"
+jq -e '[.plan[].name] == ["Work App", "Editor", "Terminal"]' <<<"$SCENE_WITH_PROFILE" >/dev/null
+SCENE_APP_FILTER="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$SCENES_CFG" --scene Dev --app Terminal --dry-run --lang en)"
+jq -e '[.plan[].name] == ["Terminal"]' <<<"$SCENE_APP_FILTER" >/dev/null
+SCENE_STATUS="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$SCENES_CFG" --scene Dev --status --lang en)"
+jq -e 'type == "array" and ([.[].name] == ["Editor", "Terminal"])' <<<"$SCENE_STATUS" >/dev/null
+if SCENE_BAD="$(MOCK_CLIENTS='[]' "$LAUNCH" --config "$SCENES_CFG" --scene Missing --dry-run --lang en)"; then
+  echo "expected unknown scene to fail" >&2
+  exit 1
+fi
+jq -e '.error == "scene_not_found" and .name == "Missing"' <<<"$SCENE_BAD" >/dev/null
+SCENE_LUA="$("$GEN" --config "$SCENES_CFG")"
+grep -Fq 'o.window({ class = "^work\\.App$" }, { workspace = "2 silent" })' <<<"$SCENE_LUA"
+grep -Fq 'o.window({ class = "^editor\\.App$" }, { workspace = "3 silent" })' <<<"$SCENE_LUA"
+grep -Fq 'o.window({ class = "^term\\.App$" }, { workspace = "4 silent" })' <<<"$SCENE_LUA"
+grep -Fq 'o.window({ class = "^obs\\.App$" }, { workspace = "5 silent" })' <<<"$SCENE_LUA"
+test "$(grep -Fc 'o.window({ class = "^editor\\.App$" }, { workspace = "3 silent" })' <<<"$SCENE_LUA")" -eq 1
+SCENE_PROFILE_LUA="$("$GEN" --config "$SCENES_CFG" --profile Work)"
+grep -Fq 'class = "^work\\.App$"' <<<"$SCENE_PROFILE_LUA"
+grep -Fq 'class = "^editor\\.App$"' <<<"$SCENE_PROFILE_LUA"
+grep -Fq 'class = "^obs\\.App$"' <<<"$SCENE_PROFILE_LUA"
+printf '%s\n' "$SCENE_LUA" >"$TMP/scenes-rules.lua"
+luac -p "$TMP/scenes-rules.lua"
+
+cat >"$TMP/scenes-only.json" <<'EOF'
+{
+  "scenes": [
+    { "name": "Solo", "apps": [
+      { "name": "Solo App", "command": ["/bin/true"], "class": "solo.App", "workspace": 1 }
+    ]}
+  ]
+}
+EOF
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$TMP/scenes-only.json" --scene Solo --dry-run --lang en | jq -e '[.plan[].name] == ["Solo App"]' >/dev/null
+"$GEN" --config "$TMP/scenes-only.json" | grep -Fq 'o.window({ class = "^solo\\.App$" }, { workspace = "1 silent" })'
+"$GEN" --config "$TMP/scenes-only.json" --doctor --json | jq -e '.ok == true and ([.checks[] | select(.name == "schema:scenes" and .status == "error")] | length == 0)' >/dev/null
+"$GEN" --config "$TMP/scenes-only-imported.json" --import "$TMP/scenes-only.json" >/dev/null
+jq -e '.scenes[0].name == "Solo" and (.scenes[0].apps | length) == 1' "$TMP/scenes-only-imported.json" >/dev/null
+
+cat >"$TMP/scenes-bad.json" <<'EOF'
+{
+  "apps": [ { "name": "Ok App", "command": ["/bin/true"], "class": "ok.App", "workspace": 1 } ],
+  "scenes": "not-an-array"
+}
+EOF
+if SCENES_BAD_DOC="$(MOCK_CLIENTS='[]' "$GEN" --config "$TMP/scenes-bad.json" --doctor --json 2>/dev/null)"; then
+  echo "expected invalid scenes type doctor to fail" >&2
+  exit 1
+fi
+jq -e '[.checks[] | select(.name == "schema:scenes" and .status == "error")] | length == 1' <<<"$SCENES_BAD_DOC" >/dev/null
+if MOCK_CLIENTS='[]' "$LAUNCH" --config "$TMP/scenes-bad.json" --dry-run --lang en >/dev/null 2>&1; then
+  echo "expected invalid scenes type launch-setup to fail" >&2
+  exit 1
+fi
+cat >"$TMP/scenes-dup.json" <<'EOF'
+{
+  "apps": [ { "name": "Ok App", "command": ["/bin/true"], "class": "ok.App", "workspace": 1 } ],
+  "scenes": [
+    { "name": "Dup", "apps": [ { "name": "One", "command": ["/bin/true"], "class": "one.App", "workspace": 2 } ] },
+    { "name": "Dup", "apps": [ { "name": "Two", "command": ["/bin/true"], "class": "two.App", "workspace": 3 } ] }
+  ]
+}
+EOF
+if SCENES_DUP_DOC="$(MOCK_CLIENTS='[]' "$GEN" --config "$TMP/scenes-dup.json" --doctor --json 2>/dev/null)"; then
+  echo "expected duplicate scene names doctor to fail" >&2
+  exit 1
+fi
+jq -e '[.checks[] | select(.name == "scene:2" and .status == "error" and (.message | contains("duplicate scene name")))] | length == 1' <<<"$SCENES_DUP_DOC" >/dev/null
+
+BACKUP_CFG="$TMP/backup-config.json"
+cat >"$BACKUP_CFG" <<'EOF'
+{
+  "notify": false,
+  "apps": [
+    { "name": "Backup App", "command": ["/bin/true"], "class": "backup.App", "workspace": 1 }
+  ]
+}
+EOF
+rm -f "$BACKUP_CFG".bak.*
+printf '%s\n' '{"notify":true}' | "$GEN" --config "$BACKUP_CFG" --update-config >/dev/null
+printf '%s\n' '{"launchGraceSeconds":30}' | "$GEN" --config "$BACKUP_CFG" --update-config >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'backup-config.json.bak.*' | wc -l)" -eq 2
+NEWEST_BACKUP="$(ls -t "$TMP"/backup-config.json.bak.* | head -n1)"
+BACKUP_LIST_JSON="$("$GEN" --config "$BACKUP_CFG" --list-backups --json)"
+jq -e --arg newest "$NEWEST_BACKUP" 'type == "array" and length == 2 and .[0].path == $newest and all(.[]; .valid == true and .bytes > 0 and (.mtime | length > 0))' <<<"$BACKUP_LIST_JSON" >/dev/null
+"$GEN" --config "$BACKUP_CFG" --list-backups | grep -Fq 'valid'
+"$GEN" --config "$BACKUP_CFG" --list-backups | grep -Fq "$(basename "$NEWEST_BACKUP")"
+"$GEN" --config "$BACKUP_CFG" --restore-backup latest >/dev/null
+jq -e '.notify == true and (has("launchGraceSeconds") | not)' "$BACKUP_CFG" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'backup-config.json.bak.*' | wc -l)" -eq 3
+OLDEST_BACKUP="$(ls -tr "$TMP"/backup-config.json.bak.* | head -n1)"
+"$GEN" --config "$BACKUP_CFG" --restore-backup "$OLDEST_BACKUP" >/dev/null
+jq -e '.notify == false' "$BACKUP_CFG" >/dev/null
+test "$(find "$TMP" -maxdepth 1 -name 'backup-config.json.bak.*' | wc -l)" -eq 4
+INVALID_BACKUP="$TMP/backup-config.json.bak.invalid"
+printf '%s\n' '{"apps": [' >"$INVALID_BACKUP"
+INVALID_LIST_JSON="$("$GEN" --config "$BACKUP_CFG" --list-backups --json)"
+jq -e --arg path "$INVALID_BACKUP" 'any(.[]; .path == $path and .valid == false and (.error | length > 0))' <<<"$INVALID_LIST_JSON" >/dev/null
+cp "$BACKUP_CFG" "$TMP/backup-before-invalid.json"
+if "$GEN" --config "$BACKUP_CFG" --restore-backup "$INVALID_BACKUP" >/dev/null 2>&1; then
+  echo "expected invalid backup restore to fail" >&2
+  exit 1
+fi
+cmp -s "$BACKUP_CFG" "$TMP/backup-before-invalid.json"
+INVALID_SCHEMA_BACKUP="$TMP/backup-config.json.bak.schema"
+printf '%s\n' '{"apps":[{"name":"Bad","command":["/bin/true"],"workspace":0}]}' >"$INVALID_SCHEMA_BACKUP"
+if "$GEN" --config "$BACKUP_CFG" --restore-backup "$INVALID_SCHEMA_BACKUP" >/dev/null 2>&1; then
+  echo "expected schema-invalid backup restore to fail" >&2
+  exit 1
+fi
+cmp -s "$BACKUP_CFG" "$TMP/backup-before-invalid.json"
+"$GEN" --config "$BACKUP_CFG" --restore-backup latest >/dev/null
+"$GEN" --config "$TMP/no-backups-config.json" --list-backups --json | jq -e 'length == 0' >/dev/null
+"$GEN" --config "$TMP/no-backups-config.json" --list-backups | grep -Fq 'No config backups found.'
+if "$GEN" --config "$TMP/no-backups-config.json" --restore-backup latest >/dev/null 2>&1; then
+  echo "expected --restore-backup latest without backups to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$BACKUP_CFG" --restore-backup "$TMP/no-such-backup.bak" >/dev/null 2>&1; then
+  echo "expected missing backup source to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$BACKUP_CFG" --list-backups --doctor >/dev/null 2>&1; then
+  echo "expected --list-backups with --doctor to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$BACKUP_CFG" --restore-backup latest --doctor >/dev/null 2>&1; then
+  echo "expected --restore-backup with --doctor to fail" >&2
+  exit 1
+fi
+if "$GEN" --config "$BACKUP_CFG" --restore-backup latest --json >/dev/null 2>&1; then
+  echo "expected --restore-backup with --json to fail" >&2
+  exit 1
+fi
+
+grep -Fq 'property var scenes: []' "$ROOT/BarWidget.qml"
+grep -Fq 'root.scenes = cleanScenes' "$ROOT/BarWidget.qml"
+grep -Fq 'function launchScene(name)' "$ROOT/BarWidget.qml"
+grep -Fq 'root.launcherCommand(["--scene", key], false)' "$ROOT/BarWidget.qml"
+grep -Fq 'id: sceneChip' "$ROOT/BarWidget.qml"
+grep -Fq 'model: root.scenes' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.scenes' "$ROOT/BarWidget.qml"
+for I18N_FILE in "$ROOT"/i18n/*.json; do
+  jq -e 'has("popup.scenes")' "$I18N_FILE" >/dev/null
+done
+grep -Fq -- '--support-report' "$ROOT/README.md"
+grep -Fq 'Scenes are named groups' "$ROOT/README.md"
+grep -Fq -- '--scene Dev' "$ROOT/README.md"
+grep -Fq -- '--list-backups' "$ROOT/README.md"
+grep -Fq -- '--restore-backup latest' "$ROOT/README.md"
+grep -Fq 'Future 6' "$ROOT/CHANGELOG.md"
+grep -Fq 'Future 7' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 6. One-command support report (`--support-report`)' "$ROOT/CHANGELOG.md"
+grep -Fq -- '- [x] 7. Named scenes/presets and safe restore' "$ROOT/CHANGELOG.md"
+
 echo "All tests passed."

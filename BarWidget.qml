@@ -114,6 +114,7 @@ BarWidget {
 
   property var rootApps: []
   property var profiles: []
+  property var scenes: []
   property string defaultProfileName: ""
   property string selectedProfileName: ""
   property string profileStateName: ""
@@ -450,6 +451,23 @@ BarWidget {
           apps: root.parseApps(profile.apps)
         })
       }
+      var cleanScenes = []
+      var rawScenes = Array.isArray(data.scenes) ? data.scenes : []
+      var sceneSeen = {}
+      for (var s = 0; s < rawScenes.length && cleanScenes.length < 16; s++) {
+        var scene = rawScenes[s]
+        if (!scene || typeof scene !== "object" || Array.isArray(scene)) continue
+        var sceneName = root.validProfileName(scene.name)
+        if (sceneName === "" || sceneSeen[sceneName] === true) continue
+        if (!Array.isArray(scene.apps)) continue
+        var sceneIcon = typeof scene.icon === "string" ? root.sanitizeIcon(scene.icon) : ""
+        sceneSeen[sceneName] = true
+        cleanScenes.push({
+          name: sceneName,
+          icon: sceneIcon,
+          apps: root.parseApps(scene.apps)
+        })
+      }
       var defaultProfile = typeof data.defaultProfile === "string" ? data.defaultProfile.trim() : ""
       if (defaultProfile.length > root.maxProfileNameLength || /[\u0000-\u001f\u007f]/.test(defaultProfile)) {
         defaultProfile = ""
@@ -457,6 +475,7 @@ BarWidget {
       root.configIcon = icon
       root.rootApps = clean
       root.profiles = cleanProfiles
+      root.scenes = cleanScenes
       root.defaultProfileName = defaultProfile
     } catch (e) {
       root.clearConfig()
@@ -467,6 +486,7 @@ BarWidget {
     root.configIcon = ""
     root.rootApps = []
     root.profiles = []
+    root.scenes = []
     root.defaultProfileName = ""
     root.appStatuses = ({})
     root.appWarnings = ({})
@@ -536,12 +556,12 @@ BarWidget {
     return args
   }
 
-  function launcherCommand(extraArgs) {
+  function launcherCommand(extraArgs, includeProfile) {
     var cmd = Commons.Util.shellQuote(root.launcherScript)
     if (root.configuredPath !== "") {
       cmd += " --config " + Commons.Util.shellQuote(root.configuredPath)
     }
-    if (root.profiles.length > 0 && root.activeProfileName !== "") {
+    if (includeProfile !== false && root.profiles.length > 0 && root.activeProfileName !== "") {
       cmd += " --profile " + Commons.Util.shellQuote(root.activeProfileName)
     }
     var overrides = root.settingOverrideArgs()
@@ -701,6 +721,15 @@ BarWidget {
   function relaunchApp(name) {
     if (!root.bar) return
     root.bar.run(root.launcherCommand(["--app", String(name || ""), "--force"]))
+    statusRefreshTimer.restart()
+  }
+
+  function launchScene(name) {
+    if (!root.bar) return
+    var key = String(name || "")
+    if (key === "") return
+    root.popupOpen = false
+    root.bar.run(root.launcherCommand(["--scene", key], false))
     statusRefreshTimer.restart()
   }
 
@@ -1787,6 +1816,60 @@ BarWidget {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: root.selectProfile(profileChip.modelData.name)
+              }
+            }
+          }
+        }
+
+        Text {
+          visible: root.scenes.length > 0
+          width: parent.width
+          textFormat: Text.PlainText
+          text: strings.t("popup.scenes")
+          color: Commons.Color.popups.text
+          opacity: 0.65
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
+
+        Flow {
+          visible: root.scenes.length > 0
+          width: parent.width
+          spacing: Style.space(4)
+
+          Repeater {
+            model: root.scenes
+
+            Rectangle {
+              id: sceneChip
+              required property var modelData
+              readonly property string label: (sceneChip.modelData.icon !== ""
+                ? sceneChip.modelData.icon + " " : "") + sceneChip.modelData.name
+              width: sceneChipText.implicitWidth + Style.space(14)
+              height: Style.space(24)
+              radius: Style.space(5)
+              color: sceneChipArea.containsMouse
+                ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                : "transparent"
+
+              Text {
+                id: sceneChipText
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: sceneChip.label
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+
+              MouseArea {
+                id: sceneChipArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.launchScene(sceneChip.modelData.name)
               }
             }
           }

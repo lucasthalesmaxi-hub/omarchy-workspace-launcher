@@ -10,6 +10,7 @@
   "popup.noMatches": "Nenhum app corresponde ao filtro.",
   "popup.keyboardHint": "↑↓ navegar · Enter abrir · 1–9 abrir rápido · / filtrar · Esc fechar",
   "popup.settings": "Configurações",
+  "popup.scenes": "Cenas",
   "settings.title": "Workspace Launcher — Configurações",
   "settings.subtitle": "Edite apps, perfis e configurações raiz em %1",
   "settings.close": "Fechar",
