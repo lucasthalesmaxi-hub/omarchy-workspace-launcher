@@ -1147,6 +1147,11 @@ def normalize_init_config(data: object) -> dict:
         if not isinstance(data["requireAC"], bool):
             raise ValueError("'requireAC' must be a boolean")
         config["requireAC"] = data["requireAC"]
+    if "menuKeybind" in data:
+        value = normalize_keybind(data.get("menuKeybind"))
+        if not value:
+            raise ValueError("invalid 'menuKeybind' value (max 64 chars, no quotes or control characters)")
+        config["menuKeybind"] = value
     if data.get("keybind") is not None:
         keybind = normalize_keybind(data.get("keybind"))
         if not keybind:
@@ -1310,10 +1315,24 @@ def keybind_line(keybind: str, config_path: Path) -> str:
     )
 
 
+def menu_keybind_line(keybind: str, config_path: Path) -> str:
+    menu_script = Path(__file__).resolve().with_name("workspace-launcher-menu")
+    command = shell_quote(str(menu_script))
+    config_abs = os.path.realpath(os.path.abspath(os.path.expanduser(str(config_path))))
+    default_abs = os.path.realpath(os.path.abspath(os.path.expanduser(str(DEFAULT_CONFIG))))
+    if config_abs != default_abs:
+        command += " --config " + shell_quote(config_abs)
+    return (
+        f'o.bind("{lua_escape(keybind)}", "Workspace Launcher Menu", '
+        f'"{lua_escape(command)}")'
+    )
+
+
 def generate_lua(
     config_path: Path,
     profile: str | None = None,
     keybind_override: str | None = None,
+    menu_keybind_override: str | None = None,
 ) -> str:
     if config_path.stat().st_size > MAX_CONFIG_BYTES:
         raise ValueError("config file is too large")
@@ -1321,6 +1340,7 @@ def generate_lua(
     if not isinstance(data, dict):
         raise ValueError("top-level JSON value must be an object")
     keybind = normalize_keybind(keybind_override if keybind_override is not None else data.get("keybind"))
+    menu_keybind = normalize_keybind(menu_keybind_override if menu_keybind_override is not None else data.get("menuKeybind"))
     apps_raw = data.get("apps", [])
     profiles = parse_profiles(data)
     scenes = parse_scenes(data)
@@ -1355,6 +1375,10 @@ def generate_lua(
     if keybind:
         lines.append(f"-- Keybind: {comment_text(keybind)}")
         lines.append(keybind_line(keybind, config_path))
+        lines.append("")
+    if menu_keybind:
+        lines.append(f"-- Menu keybind: {comment_text(menu_keybind)}")
+        lines.append(menu_keybind_line(menu_keybind, config_path))
         lines.append("")
 
     seen: set[tuple[tuple[str, ...], tuple[str, ...], str, str]] = set()
@@ -1778,6 +1802,9 @@ def doctor_diagnose_config(
                 "error",
                 "invalid 'keybind' value (max 64 chars, no quotes or control characters)",
             )
+    if "menuKeybind" in data and data.get("menuKeybind") is not None:
+        if not normalize_keybind(data.get("menuKeybind")):
+            add_doctor_check(checks, "schema:menuKeybind", "error", "invalid 'menuKeybind' value")
 
     default_profile = ""
     if "defaultProfile" in data and data.get("defaultProfile") is not None:
@@ -2060,6 +2087,7 @@ CONFIG_PATCH_KEYS = {
     "notify",
     "launchGraceSeconds",
     "keybind",
+    "menuKeybind",
     "defaultProfile",
     "requireAC",
 }
@@ -2268,6 +2296,15 @@ def normalize_config_patch(patch: object) -> dict:
             if not value:
                 raise ValueError("invalid 'keybind' value (max 64 chars, no quotes or control characters)")
             out["keybind"] = value
+    if "menuKeybind" in patch:
+        raw = patch.get("menuKeybind")
+        if raw is None or raw == "":
+            out["menuKeybind"] = None
+        else:
+            value = normalize_keybind(raw)
+            if not value:
+                raise ValueError("invalid 'menuKeybind' value (max 64 chars, no quotes or control characters)")
+            out["menuKeybind"] = value
     if "defaultProfile" in patch:
         raw = patch.get("defaultProfile")
         if raw is None or raw == "":
@@ -2931,7 +2968,7 @@ def main() -> int:
     parser.add_argument(
         "--update-config",
         action="store_true",
-        help="With --config: update root fields from a JSON object on stdin (icon, notify, launchGraceSeconds, keybind, defaultProfile), with timestamped backup + atomic write",
+        help="With --config: update root fields from a JSON object on stdin (icon, notify, launchGraceSeconds, keybind, menuKeybind, requireAC, defaultProfile), with timestamped backup + atomic write",
     )
     parser.add_argument(
         "--support-report",
@@ -2972,6 +3009,7 @@ def main() -> int:
     )
     parser.add_argument("--force", action="store_true", help="With --init: overwrite existing PATH after a timestamped backup")
     parser.add_argument("--bind", default=None, metavar="KEYBIND", help="Override the root JSON 'keybind' for generated Lua rules")
+    parser.add_argument("--menu-bind", default=None, metavar="KEYBIND", help="Override the JSON 'menuKeybind' for bin/workspace-launcher-menu")
     parser.add_argument(
         "--doctor",
         "--validate",
@@ -3375,7 +3413,13 @@ def main() -> int:
             if not normalized:
                 raise ValueError("invalid --bind value (max 64 chars, no quotes or control characters)")
             keybind_override = normalized
-        lua_text = generate_lua(args.config.expanduser(), args.profile, keybind_override)
+        menu_keybind_override = None
+        if args.menu_bind is not None:
+            normalized = normalize_keybind(args.menu_bind)
+            if not normalized:
+                raise ValueError("invalid --menu-bind value (max 64 chars, no quotes or control characters)")
+            menu_keybind_override = normalized
+        lua_text = generate_lua(args.config.expanduser(), args.profile, keybind_override, menu_keybind_override)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

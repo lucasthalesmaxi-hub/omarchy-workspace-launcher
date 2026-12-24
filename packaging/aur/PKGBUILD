@@ -1,0 +1,23 @@
+# Maintainer: Lucas Thales Maxi <lucasthalesmaxi-hub@users.noreply.github.com>
+pkgname=omarchy-workspace-launcher
+pkgver=1.7.0
+pkgrel=1
+pkgdesc='Omarchy Quickshell plugin for launching app workspaces and managing setup profiles'
+arch=('any')
+url='https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher'
+license=('MIT')
+depends=('python' 'hyprland')
+makedepends=('git')
+optdepends=('quickshell: Omarchy shell plugin runtime' 'libnotify: desktop notifications' 'fzf: terminal fallback for the keyboard menu')
+source=("git+${url}.git#tag=v${pkgver}")
+sha256sums=('SKIP')
+
+package() {
+  cd "${srcdir}/omarchy-workspace-launcher"
+  local plugin_dir="${pkgdir}/usr/share/omarchy/shell/plugins/community/ltm.workspace-launcher"
+  install -d "${plugin_dir}"/{bin,i18n,examples}
+  install -m 644 manifest.json README.md LICENSE Service.qml ServiceLink.js BarWidget.qml Settings.qml Edge.qml preview.png "${plugin_dir}/"
+  cp -a i18n/. "${plugin_dir}/i18n/"
+  cp -a examples/. "${plugin_dir}/examples/"
+  install -m 755 bin/* "${plugin_dir}/bin/"
+}

@@ -15,6 +15,8 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **No shell injection:** `command` entries are argv arrays executed directly without a shell; tooltip markup is neutralized and all popup text uses `Text.PlainText`.
 - **Multiple setup profiles:** configure optional `profiles` in the same JSON and switch the active profile from the popup, with middle-click or scroll on the bar icon. The chosen profile is persisted and the generated Lua rules cover every profile at once.
 - **Live session tools:** snapshot open windows into a profile, close only matching setup windows, sequence dependent app launches with delays, and inspect/repair generated Hyprland integration with `--doctor`.
+- **Layout restore, portable profiles and battery policy:** snapshots preserve connector, floating, size, position and fullscreen/maximize state; `--export-profile` / `--import-profile` share profiles without machine-specific executable paths; `requireAC` can block setup launch on battery, with `--force-battery` as an explicit override (blocked launches exit `2`).
+- **Keyboard action menu:** `bin/workspace-launcher-menu` opens Omarchy's native `omarchy-menu-select` picker with launch, profile switch, teardown, doctor and portable export actions; use `--list` for JSON and `--action` for scripts/tests.
 - **App icons and progress:** app icons resolve from XDG desktop entries or an explicit `icon`, the bar counts open and starting apps live, and selecting an open app focuses its workspace.
 - **Delayed window matching:** per-app `matchTitle` (exact Hyprland window title), `classAliases`, `initialClass` and `titleAliases` make the same JSON work across X11/Wayland, Flatpak/Snap, Electron and different app versions; optional post-launch `enforceWorkspace` fallback moves windows that appear late or change class/title after mapping.
 - **Hyprland rule generator:** `bin/generate-hypr-rules` generates matching anchored `o.window()` Lua rules from the same JSON config, combining class/title aliases into safe alternation regexes and deduplicating rules shared by profiles.
@@ -24,7 +26,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Visual setup wizard in the popup:** when no apps are configured, the popup's **Visual setup wizard** button scans installed apps, lets you search and select them, then reorder the selection and choose each app's workspace before saving `workspace-launcher.json` through `--init --from-json --force` (with the same automatic backup and validation as the CLI). Success and errors are shown directly in the popup.
 - **Integrated keyboard shortcut:** set an optional root `"keybind"` (or pass `--bind KEYBIND`) and the generated Lua rules include an `o.bind(...)` entry that runs `bin/launch-setup`, even through the launch auto-sync.
 - **Declarative widget settings:** `manifest.json` exposes `barWidget.defaults` and `barWidget.schema` for `configPath`, `icon`, `tooltip`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile` and advanced JSON `apps`, readable and writable with `omarchy bar set ltm.workspace-launcher ...` and available to Omarchy's settings UI. Explicit widget settings override `workspace-launcher.json`; unset fields keep using the config file.
-- **Live status service (`Service.qml`):** a single `kind: service` instance with `keepLoaded: true` is shared by every monitor/bar widget. It polls `bin/launch-setup --status` every 10 seconds and keeps sanitized per-app statuses, warnings and counters in memory, refreshing immediately after launches, app edits/removals, on popup open when stale and on manual refresh. A widget falls back to its original on-demand status process if the shell cannot provide the service.
+- **Live status service (`Service.qml`):** a single `kind: service` instance with `keepLoaded: true` is shared by every monitor/bar widget. It listens to Hyprland's `.socket2.sock` open/close/move/monitor events and refreshes status with a short debounce, keeping sanitized app states, warnings and counts in memory. A widget falls back to its on-demand status process if the shell cannot provide the service.
 - **Live bar badge and alerts:** the bar icon reflects live state with a `Count` badge (`open/total`), an accent `Dot`, an accent `Highlight`, or `None`, and turns urgent when the config/status is broken, a configured executable is missing or `hyprland` rules have not been generated. The tooltip includes the live `open/total` summary and the alert reason; both are configurable via the `badge` and `alertHighlight` widget settings.
 - **Searchable, keyboard-driven popup:** the popup has a filter field focused on open; `↑`/`↓` move the selection, `Enter` launches the selected app, `1`–`9` quick-launch the first filtered apps, `/` focuses the filter and `Esc` closes the popup (or cancels an edit/removal or closes the wizard).
 - **Settings panel + shell/menu summon:** `Settings.qml` is a `kind: panel` surface summoned with `omarchy-shell shell summon ltm.workspace-launcher` (or `omarchy-shell ltm.workspace-launcher settings|show|toggle|hide|wizard|refresh`). It edits apps and profiles through `--update-app`/`--remove-app`, edits root fields (icon, notify, launch grace, keybind, default profile) through `--update-config`, and can open the existing guided setup wizard.
@@ -43,10 +45,12 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 omarchy plugin add https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher.git --enable
 ```
 
+For Arch/AUR packaging, build from [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD). It installs into Omarchy's system plugin tree; after installation, enable the widget for your user with `omarchy plugin enable ltm.workspace-launcher`.
+
 ## Requirements
 
 - Omarchy 4.5 / 4.6+ with the Quickshell bar.
-- Python 3 (used by `bin/launch-setup` and `bin/generate-hypr-rules`).
+- Python 3 (used by the launcher, rule generator and keyboard menu).
 - `hyprctl` for open-window detection and workspace enforcement.
 - Optional: `uwsm-app` (direct detached launch fallback when missing), `notify-send` (notifications are skipped when missing), and `luac` (used to validate generated Lua rules). `--doctor` reports which tools are available.
 
@@ -441,11 +445,12 @@ To force-relaunch an already-open app (bypassing open-window detection and the l
    ~/.config/omarchy/plugins/ltm.workspace-launcher/bin/generate-hypr-rules --write
    ```
 
-   This writes `~/.config/hypr/workspace-launcher.lua` (backing up an existing file). With `"keybind": "SUPER + SHIFT + W"` in the JSON (or `--bind` on the command line), the same file also contains the integrated shortcut, regenerated automatically whenever `launch-setup` syncs the rules:
+   This writes `~/.config/hypr/workspace-launcher.lua` (backing up an existing file). With `"keybind": "SUPER + SHIFT + W"` in the JSON (or `--bind` on the command line), the same file also contains the integrated launcher shortcut. To bind the keyboard action menu, set `"menuKeybind": "SUPER + SHIFT + M"` or pass `--menu-bind "SUPER + SHIFT + M"`; `generate-hypr-rules` emits an `o.bind(...)` to `bin/workspace-launcher-menu`. Both shortcuts are regenerated automatically whenever `launch-setup` syncs the rules:
 
    ```lua
    -- Keybind: SUPER + SHIFT + W
    o.bind("SUPER + SHIFT + W", "Workspace Launcher", "'/abs/path/to/bin/launch-setup'")
+   o.bind("SUPER + SHIFT + M", "Workspace Launcher Menu", "'/abs/path/to/bin/workspace-launcher-menu'")
    ```
 
    Then add this line to the end of `~/.config/hypr/hyprland.lua`:
@@ -455,6 +460,17 @@ To force-relaunch an already-open app (bypassing open-window detection and the l
    ```
 
    Use `--write PATH` to write to a different file if your `hyprland.lua` loads rules from elsewhere (e.g. `~/.config/hypr/windows.lua`). Validate with `hyprctl configerrors` after reloading Hyprland.
+
+   The menu uses `omarchy-menu-select` first and falls back to `fzf` when the Omarchy picker is unavailable. Useful non-interactive modes:
+
+   ```bash
+   bin/workspace-launcher-menu --list
+   bin/workspace-launcher-menu --action launch
+   bin/workspace-launcher-menu --action profile:Work
+   bin/workspace-launcher-menu --action doctor
+   ```
+
+   For AUR maintainers, update `pkgver` in `packaging/aur/PKGBUILD` to the plugin version and tag, then run `makepkg --printsrcinfo > .SRCINFO` from `packaging/aur/`. See [`packaging/aur/README.md`](packaging/aur/README.md) for packaging and publishing steps.
 
 ### Widget settings (`barWidget.defaults` + `barWidget.schema`)
 

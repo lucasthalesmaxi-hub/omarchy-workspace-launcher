@@ -17,6 +17,39 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Fixed
 
+## [1.7.0] - 2026-12-24
+
+### Added
+
+- **Layout 1:1 and portable profiles:** `--snapshot-profile` and focused-window
+  capture now preserve the monitor connector, floating state, size, position,
+  and fullscreen/maximize state. Generated `o.window()` rules use Omarchy's
+  validated `monitor`, `float`, `size`, `move`, `fullscreen`, and `maximize`
+  fields. Added `--export-profile` / `--import-profile` with a versioned JSON
+  envelope, portable executable names, `.desktop` resolution, overwrite
+  protection, atomic writes, and timestamped backups.
+- **Notebook power policy:** root or profile `requireAC` detects Mains supplies;
+  blocked launches return status `2`, notify the user, and can be overridden
+  with `--force-battery`. The status JSON and popup expose the live AC state.
+- **Native keyboard action menu:** added `bin/workspace-launcher-menu` with
+  Omarchy's `omarchy-menu-select`, `fzf` fallback, JSON `--list`, and direct
+  `--action` modes for launch, profile switch, teardown, doctor and export.
+  Added optional `menuKeybind` / `--menu-bind` generation through `o.bind()`.
+- Added an Arch/AUR `PKGBUILD`, packaging instructions, expanded tests and an
+  updated visual preview.
+
+### Changed
+
+- Bumped the plugin to `1.7.0`; existing config fields remain optional and the
+  config schema stays at version `1`.
+- Updated README coverage for layout snapshots, portable profiles, AC power,
+  menu controls, AUR packaging and release usage.
+
+### Fixed
+
+- Settings now captures and edits the window layout fields alongside class,
+  title, workspace and icon data.
+
 ## [1.6.2] - 2026-12-24
 
 ### Added
@@ -684,7 +717,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.5.0...v1.6.0

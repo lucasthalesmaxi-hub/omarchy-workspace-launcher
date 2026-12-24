@@ -2770,4 +2770,47 @@ grep -Fq 'function exportSelectedProfile()' "$ROOT/Settings.qml"
 grep -Fq 'function importPortableProfile()' "$ROOT/Settings.qml"
 grep -Fq 'settings.requireAC' "$ROOT/Settings.qml"
 
+echo "43) Test keyboard menu actions, native selector fallback and AUR metadata"
+MENU_PLUGIN="$TMP/menu-plugin"
+mkdir -p "$MENU_PLUGIN/bin"
+MENU_ACTION_LOG="$TMP/menu-actions.log"
+export MENU_ACTION_LOG
+cat >"$MENU_PLUGIN/bin/launch-setup" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$MENU_ACTION_LOG"
+if [[ " $* " == *" --status "* ]]; then
+  printf '[{"name":"Menu App","status":"open","onAC":true,"batteryBlocked":false}]\n'
+fi
+EOF
+cat >"$MENU_PLUGIN/bin/generate-hypr-rules" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$MENU_ACTION_LOG"
+EOF
+chmod +x "$MENU_PLUGIN/bin/launch-setup" "$MENU_PLUGIN/bin/generate-hypr-rules"
+MENU_CONFIG="$XDG_CONFIG_HOME/omarchy/workspace-launcher.json"
+cat >"$MENU_CONFIG" <<'EOF'
+{"defaultProfile":"Work","profiles":[{"name":"Work","apps":[{"name":"Menu App","command":["/bin/true"],"class":"menu.App","workspace":1}]}]}
+EOF
+MENU_LIST="$("$ROOT/bin/workspace-launcher-menu" --plugin-dir "$MENU_PLUGIN" --list)"
+jq -e '.activeProfile == "Work" and .profiles[0].open == 1 and any(.actions[]; .action == "profile:Work")' <<<"$MENU_LIST" >/dev/null
+"$ROOT/bin/workspace-launcher-menu" --plugin-dir "$MENU_PLUGIN" --action profile:Work
+grep -Fq -- '--switch-profile Work' "$MENU_ACTION_LOG"
+set +e
+"$ROOT/bin/workspace-launcher-menu" --plugin-dir "$MENU_PLUGIN" --action invalid >/dev/null 2>&1
+MENU_BAD_EXIT=$?
+set -e
+test "$MENU_BAD_EXIT" -eq 2
+
+MENU_BIND_CFG="$TMP/menu-bind.json"
+cat >"$MENU_BIND_CFG" <<'EOF'
+{"notify":false,"menuKeybind":"SUPER + SHIFT + M","apps":[{"name":"Menu App","command":["/bin/true"],"class":"menu.App","workspace":1}]}
+EOF
+MENU_BIND_LUA="$("$GEN" --config "$MENU_BIND_CFG" --menu-bind 'SUPER + ALT + M' --preview)"
+grep -Fq 'o.bind("SUPER + ALT + M", "Workspace Launcher Menu"' <<<"$MENU_BIND_LUA"
+grep -Fq 'bin/workspace-launcher-menu' <<<"$MENU_BIND_LUA"
+grep -Fq -- '--config' <<<"$MENU_BIND_LUA"
+bash -n "$ROOT/packaging/aur/PKGBUILD"
+grep -Fq 'pkgver = 1.7.0' "$ROOT/packaging/aur/.SRCINFO"
+grep -Fq 'omarchy plugin enable ltm.workspace-launcher' "$ROOT/packaging/aur/README.md"
+
 echo "All tests passed."

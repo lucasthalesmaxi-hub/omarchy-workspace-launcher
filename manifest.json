@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ltm.workspace-launcher",
   "name": "Workspace Launcher",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "author": "Lucas Thales Maxi",
   "license": "MIT",
   "description": "Launch a configurable list of apps idempotently into silent Hyprland workspaces from the Omarchy bar",

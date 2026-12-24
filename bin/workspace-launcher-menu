@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Keyboard menu for Workspace Launcher, using Omarchy's native selector."""
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PLUGIN_ID = "ltm.workspace-launcher"
+
+
+def default_config_path() -> Path:
+    root = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(root).expanduser() if root and Path(root).expanduser().is_absolute() else Path.home() / ".config"
+    return base / "omarchy" / "workspace-launcher.json"
+
+
+def state_path() -> Path:
+    root = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(root).expanduser() if root and Path(root).expanduser().is_absolute() else Path.home() / ".local" / "state"
+    return base / "omarchy-workspace-launcher" / "active-profile"
+
+
+def read_config(path: Path) -> dict:
+    try:
+        if path.stat().st_size > 1_048_576:
+            raise ValueError("config is too large")
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"apps": [], "profiles": []}
+    if not isinstance(data, dict):
+        raise ValueError("config must be a JSON object")
+    return data
+
+
+def clean_name(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if not value or len(value) > 40 or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return ""
+    return value
+
+
+def selected_profile(data: dict, profiles: list[dict]) -> str:
+    try:
+        active = state_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        active = ""
+    names = [p["name"] for p in profiles]
+    if active in names:
+        return active
+    default = clean_name(data.get("defaultProfile"))
+    return default if default in names else (names[0] if names else "")
+
+
+def run_status(script: Path, path: Path, profile: str = "") -> list[dict]:
+    command = [str(script), "--config", str(path), "--status"]
+    if profile:
+        command += ["--profile", profile]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=12, check=False)
+    if result.returncode != 0:
+        return []
+    try:
+        value = json.loads(result.stdout)
+    except (ValueError, json.JSONDecodeError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+def menu_model(plugin_dir: Path, config_override: Path | None = None) -> dict:
+    config = config_override.expanduser() if config_override is not None else default_config_path()
+    data = read_config(config)
+    raw_profiles = data.get("profiles") if isinstance(data.get("profiles"), list) else []
+    profiles = []
+    seen = set()
+    for item in raw_profiles[:16]:
+        if not isinstance(item, dict):
+            continue
+        name = clean_name(item.get("name"))
+        if name and name not in seen and isinstance(item.get("apps"), list):
+            seen.add(name)
+            profiles.append({"name": name, "apps": item["apps"][:32]})
+    active = selected_profile(data, profiles)
+    launcher = plugin_dir / "bin" / "launch-setup"
+    results = []
+    for profile in profiles:
+        items = run_status(launcher, config, profile["name"])
+        results.append({
+            "name": profile["name"],
+            "active": profile["name"] == active,
+            "open": sum(1 for item in items if isinstance(item, dict) and item.get("status") == "open"),
+            "total": len(items) if items else len(profile["apps"]),
+        })
+    apps = data.get("apps") if isinstance(data.get("apps"), list) else []
+    simple_status = run_status(launcher, config, active) if profiles and active else run_status(launcher, config)
+    open_count = sum(1 for item in simple_status if isinstance(item, dict) and item.get("status") == "open")
+    active_apps = next((p["apps"] for p in profiles if p["name"] == active), []) if profiles else apps
+    total = len(simple_status) if simple_status else len(active_apps)
+    actions = [
+        {"action": "launch", "label": f"Abrir setup ativo ({open_count}/{total})"},
+        {"action": "teardown", "label": "Encerrar setup ativo"},
+        {"action": "doctor", "label": "Executar diagnóstico"},
+        {"action": "export", "label": "Exportar perfil ativo"},
+    ]
+    for profile in results:
+        marker = "●" if profile["active"] else "○"
+        actions.append({"action": "profile:" + profile["name"], "label": f"{marker} Perfil {profile['name']} ({profile['open']}/{profile['total']} abertos)"})
+    return {"activeProfile": active, "onAC": bool(simple_status[0].get("onAC", True)) if simple_status else True,
+            "batteryBlocked": bool(simple_status[0].get("batteryBlocked", False)) if simple_status else False,
+            "profiles": results, "actions": actions}
+
+
+def notify(title: str, body: str) -> None:
+    sender = shutil.which("notify-send")
+    if sender:
+        safe_body = html.escape(body, quote=False)
+        subprocess.run([sender, "-a", title, "--", title, safe_body], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+
+
+def run_action(action: str, model: dict, plugin_dir: Path, config: Path) -> int:
+    launcher = plugin_dir / "bin" / "launch-setup"
+    generator = plugin_dir / "bin" / "generate-hypr-rules"
+    if action == "launch":
+        shell = shutil.which("omarchy-shell")
+        if shell:
+            result = subprocess.run([shell, "shell", "call", PLUGIN_ID, "launch", ""],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=8, check=False)
+            if result.returncode == 0:
+                return 0
+        return subprocess.run([str(launcher), "--config", str(config)], check=False).returncode
+    if action == "teardown":
+        return subprocess.run([str(launcher), "--config", str(config), "--teardown"], check=False).returncode
+    if action == "doctor":
+        result = subprocess.run([str(launcher), "--config", str(config), "--doctor", "--json"],
+                                capture_output=True, text=True, timeout=30, check=False)
+        summary = "Diagnóstico indisponível"
+        try:
+            report = json.loads(result.stdout)
+            summary = f"{report.get('okCount', 0)} OK, {report.get('warningCount', 0)} avisos, {report.get('errorCount', 0)} erros"
+            if "okCount" not in report:
+                checks = report.get("checks", [])
+                summary = f"{sum(c.get('status') == 'ok' for c in checks)} OK, {sum(c.get('status') == 'warning' for c in checks)} avisos, {sum(c.get('status') == 'error' for c in checks)} erros"
+        except (ValueError, json.JSONDecodeError):
+            pass
+        notify("Workspace Launcher", summary)
+        return result.returncode
+    if action == "export":
+        profile = model.get("activeProfile") or "Default"
+        slug = re.sub(r"[^a-z0-9]+", "-", profile.lower()).strip("-") or "profile"
+        output = config.parent / "profiles" / f"{slug}.json"
+        result = subprocess.run([str(generator), "--config", str(config), "--export-profile", profile,
+                                 "--output", str(output)], capture_output=True, text=True, timeout=20, check=False)
+        if result.returncode == 0:
+            notify("Workspace Launcher", f"Perfil exportado: {output}")
+        else:
+            print(result.stderr.strip() or "Falha ao exportar perfil", file=sys.stderr)
+        return result.returncode
+    if action.startswith("profile:"):
+        profile = action[len("profile:"):]
+        if profile not in {item["name"] for item in model.get("profiles", [])}:
+            print("Perfil desconhecido", file=sys.stderr)
+            return 2
+        return subprocess.run([str(launcher), "--config", str(config), "--switch-profile", profile], check=False).returncode
+    print("Ação desconhecida", file=sys.stderr)
+    return 2
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Open Workspace Launcher actions in the Omarchy keyboard menu")
+    parser.add_argument("--list", action="store_true", help="Print available actions and profile status as JSON")
+    parser.add_argument("--action", help="Run an action directly: launch, teardown, doctor, export, or profile:NAME")
+    parser.add_argument("--plugin-dir", type=Path, default=Path(__file__).resolve().parent.parent, help=argparse.SUPPRESS)
+    parser.add_argument("--config", type=Path, help="Use this workspace-launcher.json")
+    args = parser.parse_args()
+    try:
+        plugin_dir = args.plugin_dir.expanduser().resolve()
+        config = args.config.expanduser() if args.config is not None else default_config_path()
+        model = menu_model(plugin_dir, config)
+        if args.list:
+            print(json.dumps(model, ensure_ascii=False, indent=2))
+            return 0
+        if args.action:
+            return run_action(args.action, model, plugin_dir, config)
+        entries = [f"{row['label']}\t{row['action']}" for row in model["actions"]]
+        selector = shutil.which("omarchy-menu-select")
+        if selector:
+            result = subprocess.run([selector, "Workspace Launcher", *entries], capture_output=True,
+                                    text=True, timeout=120, check=False)
+        else:
+            fzf = shutil.which("fzf")
+            if not fzf:
+                print("Install/use Omarchy's omarchy-menu-select or fzf to open the interactive menu", file=sys.stderr)
+                return 2
+            result = subprocess.run([fzf, "--delimiter=\t", "--with-nth=1", "--prompt=Workspace Launcher > "],
+                                    input="\n".join(entries) + "\n", capture_output=True, text=True,
+                                    timeout=120, check=False)
+        if result.returncode != 0:
+            return 0
+        action = result.stdout.rstrip("\n").split("\t")[-1]
+        return run_action(action, model, plugin_dir, config)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"workspace-launcher-menu: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
