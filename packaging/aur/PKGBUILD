@@ -1,6 +1,6 @@
 # Maintainer: Lucas Thales Maxi <lucasthalesmaxi-hub@users.noreply.github.com>
 pkgname=omarchy-workspace-launcher
-pkgver=1.7.1
+pkgver=1.7.2
 pkgrel=1
 pkgdesc='Omarchy Quickshell plugin for launching app workspaces and managing setup profiles'
 arch=('any')

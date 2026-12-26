@@ -83,7 +83,7 @@ MESSAGES = {
         "all_open": "Setup is already open ({apps}).",
         "reminder_body": "Your setup hasn't been launched today yet.",
         "teardown": "Closed {count} setup window(s).",
-        "hook_failed": "Setup command failed.",
+        "hook_failed": "Setup hook {hook} ({executable}) failed (exit {code}).",
         "battery_blocked": "This profile requires AC power. Connect the charger or relaunch with --force-battery.",
     },
     "pt": {
@@ -100,7 +100,7 @@ MESSAGES = {
         "all_open": "Setup já está aberto ({apps}).",
         "reminder_body": "Seu setup ainda não foi aberto hoje.",
         "teardown": "Fechadas {count} janela(s) do setup.",
-        "hook_failed": "Falha no comando do setup.",
+        "hook_failed": "Hook {hook} do setup ({executable}) falhou (código {code}).",
         "battery_blocked": "Este perfil exige energia na tomada. Conecte o carregador ou execute com --force-battery.",
     },
     "es": {
@@ -117,7 +117,7 @@ MESSAGES = {
         "all_open": "La configuración ya está abierta ({apps}).",
         "reminder_body": "Tu configuración aún no se ha iniciado hoy.",
         "teardown": "Se cerraron {count} ventana(s) de la configuración.",
-        "hook_failed": "Falló el comando de configuración.",
+        "hook_failed": "El hook {hook} de la configuración ({executable}) falló (código {code}).",
         "battery_blocked": "Este perfil requiere alimentación de CA. Conecta el cargador o usa --force-battery.",
     },
 }
@@ -776,15 +776,21 @@ def wait_for_class(win_class: str, timeout: float = 15.0) -> bool:
     return False
 
 
-def run_argv(command: list[str]) -> bool:
+def run_argv(command: list[str]) -> tuple[bool, int | None]:
     try:
         result = subprocess.run(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, timeout=120, check=False,
         )
-        return result.returncode == 0
+        return result.returncode == 0, result.returncode
     except (OSError, subprocess.SubprocessError):
-        return False
+        return False, None
+
+
+def hook_failure_message(msg: dict, hook_name: str, command: list[str], exit_code: int | None) -> str:
+    executable = Path(command[0]).name if command else "hook"
+    code = str(exit_code) if exit_code is not None else "?"
+    return msg["hook_failed"].format(hook=hook_name, executable=executable, code=code)
 
 
 def local_day_key(now: float) -> str:
@@ -1575,10 +1581,15 @@ def main() -> int:
                 )
                 if result.returncode == 0:
                     closed += 1
-            hook_ok = not hooks["postCommand"] or run_argv(hooks["postCommand"])
+            hook_ok, hook_code = (True, 0) if not hooks["postCommand"] else run_argv(hooks["postCommand"])
             notify(msg["title"], msg["teardown"].format(count=closed), notify_enabled)
             if not hook_ok:
-                notify(msg["title"], msg["hook_failed"], notify_enabled, "normal")
+                notify(
+                    msg["title"],
+                    hook_failure_message(msg, "postCommand", hooks["postCommand"], hook_code),
+                    notify_enabled,
+                    "normal",
+                )
             return 0 if hook_ok else 1
 
         if args.status:
@@ -1636,9 +1647,16 @@ def main() -> int:
         if not args.dry_run:
             sync_hypr_rules(config_path, args.bind)
 
-        if hooks["preCommand"] and not args.dry_run and not run_argv(hooks["preCommand"]):
-            notify(msg["title"], msg["hook_failed"], notify_enabled, "normal")
-            return 1
+        if hooks["preCommand"] and not args.dry_run:
+            hook_ok, hook_code = run_argv(hooks["preCommand"])
+            if not hook_ok:
+                notify(
+                    msg["title"],
+                    hook_failure_message(msg, "preCommand", hooks["preCommand"], hook_code),
+                    notify_enabled,
+                    "normal",
+                )
+                return 1
 
         open_clients = get_open_clients()
         existing_addresses = {

@@ -2630,8 +2630,9 @@ set +e
 HOOK_PRE_EXIT=$?
 set -e
 test "$HOOK_PRE_EXIT" -eq 1
-grep -Fq 'Setup command failed.' "$MOCK_NOTIFY_LOG"
+grep -Fq 'Setup hook preCommand (false) failed (exit 1).' "$MOCK_NOTIFY_LOG"
 ! grep -Fq 'SECRET_PRE_HOOK_TOKEN' "$MOCK_NOTIFY_LOG"
+! grep -Fq '/bin/false' "$MOCK_NOTIFY_LOG"
 
 HOOK_POST_FAIL_CFG="$TMP/hook-post-fail.json"
 cat >"$HOOK_POST_FAIL_CFG" <<'EOF'
@@ -2647,8 +2648,9 @@ MOCK_CLIENTS='[]' "$LAUNCH" --config "$HOOK_POST_FAIL_CFG" --teardown --lang en 
 HOOK_POST_EXIT=$?
 set -e
 test "$HOOK_POST_EXIT" -eq 1
-grep -Fq 'Setup command failed.' "$MOCK_NOTIFY_LOG"
+grep -Fq 'Setup hook postCommand (false) failed (exit 1).' "$MOCK_NOTIFY_LOG"
 ! grep -Fq 'SECRET_POST_HOOK_TOKEN' "$MOCK_NOTIFY_LOG"
+! grep -Fq '/bin/false' "$MOCK_NOTIFY_LOG"
 
 python3 -c 'import time; time.sleep(30)' &
 SNAP_PID=$!

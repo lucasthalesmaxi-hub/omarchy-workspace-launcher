@@ -1,6 +1,6 @@
 pkgbase = omarchy-workspace-launcher
 	pkgdesc = Omarchy Quickshell plugin for launching app workspaces and managing setup profiles
-	pkgver = 1.7.1
+	pkgver = 1.7.2
 	pkgrel = 1
 	url = https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher
 	arch = any

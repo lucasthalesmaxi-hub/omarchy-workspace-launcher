@@ -17,6 +17,21 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Fixed
 
+## [1.7.2] - 2026-12-26
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Hook failure notifications now show only the hook name, executable basename
+  and exit code; hook arguments are never included. Added English, Portuguese
+  and Spanish messages plus regression tests asserting secret arguments and
+  executable paths never reach the notification helper.
+- Bumped the plugin to `1.7.2`; existing config fields remain optional and the
+  config schema stays at version `1`.
+
 ## [1.7.1] - 2026-12-26
 
 ### Added
@@ -421,7 +436,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.1...v1.6.2
