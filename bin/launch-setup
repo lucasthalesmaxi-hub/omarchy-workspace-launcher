@@ -83,7 +83,7 @@ MESSAGES = {
         "all_open": "Setup is already open ({apps}).",
         "reminder_body": "Your setup hasn't been launched today yet.",
         "teardown": "Closed {count} setup window(s).",
-        "hook_failed": "Setup command failed: {command}",
+        "hook_failed": "Setup command failed.",
         "battery_blocked": "This profile requires AC power. Connect the charger or relaunch with --force-battery.",
     },
     "pt": {
@@ -100,7 +100,7 @@ MESSAGES = {
         "all_open": "Setup já está aberto ({apps}).",
         "reminder_body": "Seu setup ainda não foi aberto hoje.",
         "teardown": "Fechadas {count} janela(s) do setup.",
-        "hook_failed": "Falha no comando do setup: {command}",
+        "hook_failed": "Falha no comando do setup.",
         "battery_blocked": "Este perfil exige energia na tomada. Conecte o carregador ou execute com --force-battery.",
     },
     "es": {
@@ -117,7 +117,7 @@ MESSAGES = {
         "all_open": "La configuración ya está abierta ({apps}).",
         "reminder_body": "Tu configuración aún no se ha iniciado hoy.",
         "teardown": "Se cerraron {count} ventana(s) de la configuración.",
-        "hook_failed": "Falló el comando de configuración: {command}",
+        "hook_failed": "Falló el comando de configuración.",
         "battery_blocked": "Este perfil requiere alimentación de CA. Conecta el cargador o usa --force-battery.",
     },
 }
@@ -1578,7 +1578,7 @@ def main() -> int:
             hook_ok = not hooks["postCommand"] or run_argv(hooks["postCommand"])
             notify(msg["title"], msg["teardown"].format(count=closed), notify_enabled)
             if not hook_ok:
-                notify(msg["title"], msg["hook_failed"].format(command=" ".join(hooks["postCommand"])), notify_enabled, "normal")
+                notify(msg["title"], msg["hook_failed"], notify_enabled, "normal")
             return 0 if hook_ok else 1
 
         if args.status:
@@ -1637,7 +1637,7 @@ def main() -> int:
             sync_hypr_rules(config_path, args.bind)
 
         if hooks["preCommand"] and not args.dry_run and not run_argv(hooks["preCommand"]):
-            notify(msg["title"], msg["hook_failed"].format(command=" ".join(hooks["preCommand"])), notify_enabled, "normal")
+            notify(msg["title"], msg["hook_failed"], notify_enabled, "normal")
             return 1
 
         open_clients = get_open_clients()

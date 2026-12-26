@@ -15,13 +15,31 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Changed
 
+### Fixed
+
+## [1.7.1] - 2026-12-26
+
+### Added
+
+### Changed
+
 - Extracted shared configuration limits and window-selector/validation
   helpers used by `bin/generate-hypr-rules` and `bin/launch-setup` into
   `lib/workspace_launcher_common.py`; AUR packaging now installs `lib/*.py`.
 - Condensed `README.md` and the historical 1.1.0/1.2.0 `CHANGELOG.md` entries
   while preserving all documented commands, anchors and progress markers.
+- Bumped the plugin to `1.7.1`; existing config fields remain optional and the
+  config schema stays at version `1`.
 
 ### Fixed
+
+- Hook failure notifications no longer include complete `preCommand` or
+  `postCommand` arguments, preventing secrets or tokens from appearing in
+  desktop notifications or `notify-send` process metadata. Updated the
+  English, Portuguese and Spanish messages and added regression tests.
+- The AUR `PKGBUILD` now fetches an immutable commit archive and verifies its
+  SHA-256 checksum instead of building from a mutable Git tag with `SKIP`.
+  Updated `packaging/aur/.SRCINFO` and its validation test.
 
 ## [1.7.0] - 2026-12-24
 
@@ -403,7 +421,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.1...HEAD
+[1.7.1]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.0...v1.6.1

@@ -2615,6 +2615,41 @@ grep -Fqx -- 'dispatch closewindow address:0xabc123' "$MOCK_HYPRCTL_LOG"
 ! grep -Fq 'address:not-an-address' "$MOCK_HYPRCTL_LOG"
 test -f "$TMP/post-hook"
 
+# Hook failures must not leak hook arguments into notifications (or notify-send argv).
+HOOK_FAIL_CFG="$TMP/hook-fail.json"
+cat >"$HOOK_FAIL_CFG" <<'EOF'
+{
+  "notify": true,
+  "preCommand": ["/bin/false", "SECRET_PRE_HOOK_TOKEN"],
+  "apps": [{"name":"Hook App","command":["/bin/true"],"class":"hook.App","workspace":1}]
+}
+EOF
+: >"$MOCK_NOTIFY_LOG"
+set +e
+"$LAUNCH" --config "$HOOK_FAIL_CFG" --lang en >/dev/null 2>&1
+HOOK_PRE_EXIT=$?
+set -e
+test "$HOOK_PRE_EXIT" -eq 1
+grep -Fq 'Setup command failed.' "$MOCK_NOTIFY_LOG"
+! grep -Fq 'SECRET_PRE_HOOK_TOKEN' "$MOCK_NOTIFY_LOG"
+
+HOOK_POST_FAIL_CFG="$TMP/hook-post-fail.json"
+cat >"$HOOK_POST_FAIL_CFG" <<'EOF'
+{
+  "notify": true,
+  "postCommand": ["/bin/false", "SECRET_POST_HOOK_TOKEN"],
+  "apps": [{"name":"Hook App","command":["/bin/true"],"class":"hook.App","workspace":1}]
+}
+EOF
+: >"$MOCK_NOTIFY_LOG"
+set +e
+MOCK_CLIENTS='[]' "$LAUNCH" --config "$HOOK_POST_FAIL_CFG" --teardown --lang en >/dev/null 2>&1
+HOOK_POST_EXIT=$?
+set -e
+test "$HOOK_POST_EXIT" -eq 1
+grep -Fq 'Setup command failed.' "$MOCK_NOTIFY_LOG"
+! grep -Fq 'SECRET_POST_HOOK_TOKEN' "$MOCK_NOTIFY_LOG"
+
 python3 -c 'import time; time.sleep(30)' &
 SNAP_PID=$!
 cat >"$TMP/snapshot-config.json" <<'EOF'
@@ -2811,7 +2846,7 @@ grep -Fq 'bin/workspace-launcher-menu' <<<"$MENU_BIND_LUA"
 grep -Fq -- '--config' <<<"$MENU_BIND_LUA"
 bash -n "$ROOT/packaging/aur/PKGBUILD"
 grep -Fq 'install -m 644 lib/*.py "${plugin_dir}/lib/"' "$ROOT/packaging/aur/PKGBUILD"
-grep -Fq 'pkgver = 1.7.0' "$ROOT/packaging/aur/.SRCINFO"
+grep -Fq "pkgver = $(jq -r '.version' "$ROOT/manifest.json")" "$ROOT/packaging/aur/.SRCINFO"
 grep -Fq 'omarchy plugin enable ltm.workspace-launcher' "$ROOT/packaging/aur/README.md"
 
 echo "All tests passed."
