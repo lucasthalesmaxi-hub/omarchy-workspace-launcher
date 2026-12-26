@@ -7,13 +7,14 @@ arch=('any')
 url='https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher'
 license=('MIT')
 depends=('python' 'hyprland')
-makedepends=('git')
 optdepends=('quickshell: Omarchy shell plugin runtime' 'libnotify: desktop notifications' 'fzf: terminal fallback for the keyboard menu')
-source=("git+${url}.git#tag=v${pkgver}")
-sha256sums=('SKIP')
+# Immutable source snapshot for v1.7.1; update _commit and sha256sums together.
+_commit=4a3595d66485ddc6d971404daf2b514acade03b2
+source=("${url}/archive/${_commit}.tar.gz")
+sha256sums=('e684bb5de27a59ed8a2d83a0ccec9b57ecabf659e86dabee16de62f6a7d4d3fe')
 
 package() {
-  cd "${srcdir}/omarchy-workspace-launcher"
+  cd "${srcdir}/omarchy-workspace-launcher-${_commit}"
   local plugin_dir="${pkgdir}/usr/share/omarchy/shell/plugins/community/ltm.workspace-launcher"
   install -d "${plugin_dir}"/{bin,i18n,examples,lib}
   install -m 644 manifest.json README.md LICENSE Service.qml ServiceLink.js BarWidget.qml Settings.qml Edge.qml preview.png "${plugin_dir}/"
