@@ -10,7 +10,7 @@ pkgbase = omarchy-workspace-launcher
 	optdepends = quickshell: Omarchy shell plugin runtime
 	optdepends = libnotify: desktop notifications
 	optdepends = fzf: terminal fallback for the keyboard menu
-	source = https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/archive/4a3595d66485ddc6d971404daf2b514acade03b2.tar.gz
-	sha256sums = e684bb5de27a59ed8a2d83a0ccec9b57ecabf659e86dabee16de62f6a7d4d3fe
+	source = https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/archive/826baab8c27573113a458a508aa5aeb0c05fedc0.tar.gz
+	sha256sums = f90608effdecc7c6f1f126d378f39cd46e2dcce41310c1e949a531a77d5456ef
 
 pkgname = omarchy-workspace-launcher
