@@ -1902,7 +1902,7 @@ BarWidget {
     open: root.popupOpen
     focusTarget: (root.wizardOpen || root.editingAppIndex > 0 || root.removeConfirmIndex > 0
       || root.mutationSaving || !popupSearchField.visible) ? popupKeys : popupSearchField
-    contentWidth: popup.fittedContentWidth(root.wizardOpen ? Style.space(340) : Style.space(380))
+    contentWidth: popup.fittedContentWidth(root.wizardOpen ? Style.space(340) : Style.space(440))
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
     Item {
@@ -1974,7 +1974,7 @@ BarWidget {
           text: strings.t("popup.title")
           color: Commons.Color.popups.text
           font.family: Style.font.family
-          font.pixelSize: Style.font.subtitle
+          font.pixelSize: Style.font.heading
           font.bold: true
           anchors.verticalCenter: parent.verticalCenter
           Accessible.name: strings.t("popup.title")
@@ -2682,7 +2682,7 @@ BarWidget {
               Row {
                 id: rowContent
                 width: parent.width
-                spacing: Style.space(4)
+                spacing: Style.space(6)
 
                 Text {
                   width: Style.space(18)
@@ -2768,12 +2768,12 @@ BarWidget {
                 Row {
                   id: appActions
                   readonly property bool revealed: appRowArea.containsMouse || appRow.selected
-                  width: Style.space(74)
+                  width: Style.space(68)
                   spacing: Style.space(1)
                   opacity: revealed ? 1 : 0
                   Behavior on opacity { NumberAnimation { duration: Style.duration(120) } }
                   PanelActionButton {
-                    iconText: "✎"
+                    iconText: "󰏫"
                     size: Style.space(22)
                     enabled: !root.appsOverrideActive && appActions.revealed
                     focusable: true
@@ -2787,7 +2787,7 @@ BarWidget {
                     onClicked: root.openEditApp(appRow.modelData.index)
                   }
                   PanelActionButton {
-                    iconText: "↻"
+                    iconText: "󰑓"
                     size: Style.space(22)
                     enabled: appActions.revealed
                     focusable: true
@@ -2801,7 +2801,7 @@ BarWidget {
                     onClicked: root.relaunchApp(appRow.modelData.name)
                   }
                   PanelActionButton {
-                    iconText: "×"
+                    iconText: "󰆴"
                     size: Style.space(22)
                     enabled: !root.appsOverrideActive && appActions.revealed
                     focusable: true
@@ -2960,9 +2960,12 @@ BarWidget {
         Rectangle {
           visible: root.parsedApps.length > 0 && root.badgeOpen > 0
           width: parent.width
-          height: Style.space(25)
+          height: Style.space(28)
           radius: Style.space(5)
-          color: Style.normalFillFor(Commons.Color.urgent, Commons.Color.urgent)
+          color: teardownArea.containsMouse
+            ? Style.selectedFillFor(Commons.Color.urgent, Commons.Color.urgent)
+            : Style.hoverFillFor(Commons.Color.urgent, Commons.Color.urgent)
+          Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
           activeFocusOnTab: visible
           Accessible.role: Accessible.Button
           Accessible.name: strings.t("popup.teardown")
@@ -2982,6 +2985,7 @@ BarWidget {
             font.bold: true
           }
           MouseArea {
+            id: teardownArea
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor

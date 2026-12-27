@@ -2566,7 +2566,7 @@ for I18N_FILE in "$ROOT/i18n/en.json" "$ROOT/i18n/es.json" "$ROOT/i18n/pt-BR.jso
 done
 test "$(jq -r 'keys | sort | join(" ")' "$ROOT/i18n/en.json")" = "$(jq -r 'keys | sort | join(" ")' "$ROOT/i18n/es.json")"
 test "$(jq -r 'keys | sort | join(" ")' "$ROOT/i18n/en.json")" = "$(jq -r 'keys | sort | join(" ")' "$ROOT/i18n/pt-BR.json")"
-grep -Fq 'popup.fittedContentWidth(root.wizardOpen ? Style.space(340) : Style.space(380))' "$ROOT/BarWidget.qml"
+grep -Fq 'popup.fittedContentWidth(root.wizardOpen ? Style.space(340) : Style.space(440))' "$ROOT/BarWidget.qml"
 grep -Fq 'iconText: "󰑐"' "$ROOT/BarWidget.qml"
 grep -Fq 'iconText: "󰒓"' "$ROOT/BarWidget.qml"
 grep -Fq 'readonly property int setupMissingCount' "$ROOT/BarWidget.qml"
