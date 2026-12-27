@@ -21,7 +21,7 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Settings panel:** `Settings.qml` (`kind: panel`, summoned with `omarchy-shell shell summon ltm.workspace-launcher`) edits apps, profiles and root fields through the validated CLI, with focused-window capture, profile snapshots, template merge, app reorder, portable profile import/export and doctor repair.
 - **Declarative widget settings:** `barWidget.defaults` + `barWidget.schema` for 14 settings (`configPath`, `icon`, `tooltip`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile`, `apps`, `badge`, `alertHighlight`, `reminder`, `reminderAfterHour`, `reminderRepeatMinutes`, `edgeGesture`), configurable with `omarchy bar set` or the Omarchy settings UI.
 - **Accessibility and i18n:** keyboard navigation, visible focus, `Accessible.role`/`name`/`description`, localized tooltips and `en` / `pt-BR` / `es` catalogs with parity checks.
-- **Tested and packaged:** 43 shell/Python test blocks, GitHub Actions CI (tests + Omarchy validators/`qmllint`), Arch/AUR `PKGBUILD` and `preview.png`.
+- **Tested and packaged:** 44 shell/Python test blocks, popup layout/i18n text-fit checks, live visual capture script, GitHub Actions CI (tests + Omarchy validators/`qmllint`), Arch/AUR `PKGBUILD` and `preview.png`.
 
 ## Install
 
@@ -318,7 +318,13 @@ qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Service.qml
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Settings.qml
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Edge.qml
 ./tests/test-scripts.sh
+python3 tests/test_ui.py
+# Optional live render check in an active Omarchy session (needs grim + Pillow;
+# temporarily switches ~/.config/omarchy/language and restores it on exit):
+python3 tests/ui-capture.py --out /tmp/workspace-launcher-ui-capture
 ```
+
+`tests/test_ui.py` runs inside `tests/test-scripts.sh` (block 44) and is also safe to run on its own. It reads the popup layout constants from `BarWidget.qml` and the three locale files, models `Style.space()`/`Style.font` at font sizes 12–14 px and fails when a critical label (keyboard hint, title, status, buttons or common app names) would wrap or elide. `tests/ui-capture.py` captures the live popup in `en`, `pt-BR` and `es` and verifies from pixels that the card width matches the 440 px logical width at the monitor scale and that all locales keep the same card height (so the hint stays on one line).
 
 ### Continuous integration (GitHub Actions)
 

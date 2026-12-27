@@ -2865,4 +2865,7 @@ grep -Fq "sha256sums = ${PKG_SUM}" "$ROOT/packaging/aur/.SRCINFO"
 ! grep -Fq '#tag=' "$ROOT/packaging/aur/.SRCINFO"
 grep -Fq 'omarchy plugin enable ltm.workspace-launcher' "$ROOT/packaging/aur/README.md"
 
+echo "44) Test popup UI layout and i18n text-fit metrics"
+python3 "$ROOT/tests/test_ui.py"
+
 echo "All tests passed."
