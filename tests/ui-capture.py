@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
-"""Live popup render check for an active Omarchy session.
+"""Isolated popup render check for Workspace Launcher.
 
-Captures the real Workspace Launcher popup in en, pt-BR and es, detects the
-card border from pixels and verifies:
-  * the popup card width matches the 440px logical width at the monitor scale;
+Renders the real Workspace Launcher popup content inside an isolated Quickshell
+FloatingWindow fixture (never capturing the user's desktop or running shell),
+grabs the BorderSurface card directly via QML `grabToImage` in en, pt-BR and es,
+and verifies:
+  * the popup card width matches the logical width from BarWidget.qml;
   * the popup height is identical across locales (a wrapped hint or row would
     make one locale taller than the others).
 
-Privacy: screenshots are captured into memory, cropped to the popup card region
-and only the cropped PNGs plus summary.json are written to a private (0700)
-output directory with 0600 files. By default a new random directory is created
-under $XDG_RUNTIME_DIR (or the system temporary directory). `--out` accepts a
-new path or an existing directory owned by the current user with mode 0700;
-symlinks, files and group/world-accessible directories are rejected.
-
-This script temporarily switches ~/.config/omarchy/language, restores it on
-exit, closes the popup afterwards and needs `grim` plus Pillow.
+Privacy: no `grim` or full-screen desktop capture is ever performed. The
+fixture uses an isolated temporary config file, writes only the grabbed popup
+card PNGs plus summary.json to a private (0700) output directory with 0600
+atomic writes, and cleans up its temporary Quickshell work directory on exit.
 """
 
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import os
 import re
@@ -35,10 +31,9 @@ import time
 from pathlib import Path
 
 try:
-    from PIL import Image, ImageChops
+    from PIL import Image
 except ImportError:  # pragma: no cover - depends on the host
     Image = None
-    ImageChops = None
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCALES = ("en", "pt-BR", "es")
@@ -52,16 +47,6 @@ if not WIDTH_MATCH:
     print("ui-capture: cannot read popup width from BarWidget.qml", file=sys.stderr)
     raise SystemExit(2)
 POPUP_WIDTH = int(WIDTH_MATCH.group(1))
-
-
-def run(command: list[str], *, check: bool = False) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        command,
-        check=check,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
 
 
 def _safe_runtime_root() -> Path:
@@ -151,192 +136,254 @@ def write_private_bytes(path: Path, data: bytes) -> None:
         raise
 
 
-def capture_png() -> bytes:
-    result = subprocess.run(
-        ["grim", "-t", "png", "-"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if result.returncode != 0:
-        detail = result.stderr.decode("utf-8", "replace").strip()
-        raise AssertionError(f"grim failed: {detail or f'exit {result.returncode}'}")
-    if not result.stdout:
-        raise AssertionError("grim returned no image data")
-    return result.stdout
+def build_fixture_qml(
+    widget_url: str,
+    fixture_config_path: str,
+    grab_path: str,
+    popup_width: int,
+    open_wait_ms: int,
+) -> str:
+    """Return an isolated ShellRoot QML fixture that grabs only the popup BorderSurface."""
+    return f"""import QtQuick
+import Quickshell
+import qs.Commons
+import qs.Ui
+
+ShellRoot {{
+  id: root
+  property var widget
+  property var panel
+  property var contentNode
+  property int step: 0
+
+  QtObject {{
+    id: mockBar
+    property string position: "top"
+    property real barSize: 28
+    property color barForeground: Color.foreground
+    property var activePopout: null
+    property bool isHorizontal: true
+    function requestPopout(k) {{ activePopout = k }}
+    function releasePopout(k) {{ if (activePopout === k) activePopout = null }}
+    function hideTooltip() {{}}
+    function run() {{}}
+  }}
+
+  FloatingWindow {{
+    id: win
+    implicitWidth: 640
+    implicitHeight: 640
+    color: "transparent"
+
+    Item {{ id: host; width: 200; height: 28; visible: false }}
+
+    BorderSurface {{
+      id: frame
+      anchors.centerIn: parent
+      color: Color.popups.background
+      borderSpec: Border.localOrSurfaceSpec(
+        "popups",
+        "border",
+        Color.popups.border,
+        Color.popups.border,
+        Math.max(1, Style.space(2))
+      )
+      padding: Style.spacing.popupPadding
+      radius: Style.cornerRadius
+      width: root.panel ? root.panel.contentWidth : Style.space({popup_width})
+      height: root.panel ? root.panel.contentHeight : Style.space(200)
+
+      Item {{
+        id: slot
+        anchors.fill: parent
+        anchors.topMargin: frame.contentTopInset
+        anchors.rightMargin: frame.contentRightInset
+        anchors.bottomMargin: frame.contentBottomInset
+        anchors.leftMargin: frame.contentLeftInset
+      }}
+    }}
+  }}
+
+  Timer {{
+    id: timer
+    interval: {max(150, open_wait_ms // 2)}
+    repeat: true
+    running: true
+    onTriggered: {{
+      if (root.step === 0) {{
+        var comp = Qt.createComponent({json.dumps(widget_url)})
+        if (comp.status !== Component.Ready) {{
+          console.log("FIXTURE_ERROR " + comp.errorString())
+          Qt.quit()
+          return
+        }}
+        root.widget = comp.createObject(host, {{
+          moduleName: "ui-capture-fixture",
+          bar: mockBar,
+          height: 28,
+          settings: {{ configPath: {json.dumps(fixture_config_path)} }}
+        }})
+        if (!root.widget) {{
+          console.log("FIXTURE_ERROR could not instantiate BarWidget.qml")
+          Qt.quit()
+          return
+        }}
+        var list = root.widget.data || []
+        for (var i = 0; i < list.length; i++) {{
+          if (list[i] && list[i].objectName === "workspaceLauncherPopup") {{
+            root.panel = list[i]
+            break
+          }}
+        }}
+        if (!root.panel) {{
+          console.log("FIXTURE_ERROR workspaceLauncherPopup not found")
+          Qt.quit()
+          return
+        }}
+        if (!root.panel.contentItem || root.panel.contentItem.length === 0) {{
+          console.log("FIXTURE_ERROR workspaceLauncherPopupContent not found")
+          Qt.quit()
+          return
+        }}
+        root.contentNode = root.panel.contentItem[0]
+        root.contentNode.parent = slot
+        root.widget.popupOpen = true
+      }} else if (root.step === 2) {{
+        timer.running = false
+        var expectedW = Math.round(root.panel.fittedContentWidth(Style.space({popup_width})))
+        var logicalW = Math.round(frame.width)
+        var logicalH = Math.round(frame.height)
+        if (Math.abs(logicalW - expectedW) > 2) {{
+          console.log("FIXTURE_ERROR width mismatch: got " + logicalW + ", expected " + expectedW)
+          Qt.quit()
+          return
+        }}
+        frame.grabToImage(function(res) {{
+          if (!res || !res.saveToFile({json.dumps(grab_path)})) {{
+            console.log("FIXTURE_ERROR grabToImage failed")
+          }} else {{
+            console.log("FIXTURE_SAVED " + logicalW + " " + logicalH + " " + expectedW)
+          }}
+          Qt.quit()
+        }})
+      }}
+      root.step++
+    }}
+  }}
+}}
+"""
 
 
-def screenshot_image(data: bytes):
+def parse_fixture_output(log_text: str) -> tuple[int, int, int]:
+    """Parse `FIXTURE_SAVED <logical_w> <logical_h> <expected_w>` or raise AssertionError."""
+    errors = [
+        line.split("FIXTURE_ERROR ", 1)[1].strip()
+        for line in log_text.splitlines()
+        if "FIXTURE_ERROR " in line
+    ]
+    if errors:
+        raise AssertionError("; ".join(errors))
+    match = re.search(r"FIXTURE_SAVED (\d+) (\d+) (\d+)", log_text)
+    if not match:
+        raise AssertionError("isolated Quickshell fixture did not produce a popup grab")
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def verify_locale_heights(captures: list[dict[str, object]]) -> None:
+    if len(captures) > 1:
+        heights = [int(item["physical"][1]) for item in captures]
+        if max(heights) - min(heights) > 2:
+            details = ", ".join(
+                f"{item['locale']}={item['physical'][1]}px" for item in captures
+            )
+            raise AssertionError(
+                f"popup height differs across locales (wrapped text?): {details}"
+            )
+
+
+def png_dimensions(data: bytes) -> tuple[int, int]:
     if Image is None:
         raise AssertionError("Pillow is not installed (python3-pil)")
-    try:
-        image = Image.open(io.BytesIO(data))
-        image.load()
-        return image.convert("RGB")
-    except Exception as exc:
-        raise AssertionError(f"cannot decode screenshot: {exc}") from exc
+    import io
+
+    with Image.open(io.BytesIO(data)) as img:
+        return img.size
 
 
-def accent_rgb() -> tuple[int, int, int]:
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    colors = config_home / "omarchy" / "current" / "theme" / "colors.toml"
-    try:
-        text = colors.read_text(encoding="utf-8")
-        match = re.search(r'^\s*accent\s*=\s*"#([0-9a-fA-F]{6})"', text, re.MULTILINE)
-        if match:
-            value = match.group(1)
-            return (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16))
-    except OSError:
-        pass
-    return (69, 125, 243)
+def capture_locale_fixture(
+    locale: str,
+    omarchy_path: Path,
+    out_dir: Path,
+    open_wait_ms: int,
+) -> dict[str, object]:
+    """Render and grab the popup card for `locale` inside an isolated Quickshell fixture."""
+    with tempfile.TemporaryDirectory(
+        prefix="ws-launcher-fixture-", dir=str(_safe_runtime_root())
+    ) as tmp:
+        work = Path(tmp)
+        os.chmod(work, 0o700)
+        config_dir = work / "config"
+        config_dir.mkdir(mode=0o700)
+        shell_dir = omarchy_path / "shell"
+        for item in shell_dir.iterdir():
+            if item.name == "shell.qml":
+                continue
+            (config_dir / item.name).symlink_to(item)
 
-
-def _accent_mask(image, accent: tuple[int, int, int], tolerance: int = 40):
-    red, green, blue = image.split()
-
-    def table(target: int) -> list[int]:
-        return [255 if abs(value - target) <= tolerance else 0 for value in range(256)]
-
-    return ImageChops.darker(
-        ImageChops.darker(red.point(table(accent[0])), green.point(table(accent[1]))),
-        blue.point(table(accent[2])),
-    )
-
-
-def detect_card(image, accent: tuple[int, int, int]) -> list[tuple[int, int, int, int]]:
-    """Return candidate popup card boxes (left, top, right, bottom) from pixels."""
-    mask = _accent_mask(image, accent)
-    width, _ = image.size
-    data = mask.tobytes()
-    runs: list[tuple[int, int, int]] = []
-    # The popup border is a long horizontal accent run at the top and bottom.
-    for match in re.finditer(rb"\xff{60,}", data):
-        start, end = match.start(), match.end()
-        row, x1 = divmod(start, width)
-        if x1 + (end - start) <= width:
-            runs.append((row, x1, x1 + end - start - 1))
-    # Other accented surfaces can produce long runs too (focused window
-    # borders, bars). Group runs that share the same left/right extent; the
-    # popup border is the group whose top and bottom lines enclose a card.
-    groups: dict[tuple[int, int], list[int]] = {}
-    for row, x1, x2 in runs:
-        groups.setdefault((x1, x2), []).append(row)
-    cards = []
-    for (x1, x2), rows in groups.items():
-        top, bottom = min(rows), max(rows)
-        if bottom - top >= 80 and x2 - x1 >= 80:
-            cards.append((x1, top, x2, bottom))
-    if not cards:
-        raise AssertionError("popup border not found in screenshot")
-    return cards
-
-
-def verify_popup_candidate(
-    before,
-    after,
-    box: tuple[int, int, int, int],
-    accent: tuple[int, int, int],
-    tolerance: int = 40,
-) -> bool:
-    """Confirm that `box` newly appeared in `after` rather than being an existing window."""
-    if before.size != after.size:
-        return False
-    left, top, right, bottom = box
-    crop_box = (left, top, right + 1, bottom + 1)
-    before_crop = before.crop(crop_box)
-    after_crop = after.crop(crop_box)
-    diff = ImageChops.difference(before_crop, after_crop)
-    diff_bytes = diff.tobytes()
-    total_pixels = (right - left + 1) * (bottom - top + 1)
-    if total_pixels <= 0:
-        return False
-    changed_pixels = sum(
-        1
-        for i in range(0, len(diff_bytes), 3)
-        if max(diff_bytes[i], diff_bytes[i + 1], diff_bytes[i + 2]) > 12
-    )
-    if (changed_pixels / total_pixels) < 0.50:
-        return False
-
-    before_pixels = before_crop.load()
-    diff_pixels = diff.load()
-    crop_w = right - left + 1
-    crop_h = bottom - top + 1
-    border_rows = (0, crop_h - 1)
-    border_total = crop_w * len(border_rows)
-    before_accent = 0
-    border_changed = 0
-    for y in border_rows:
-        for x in range(crop_w):
-            r, g, b = before_pixels[x, y]
-            if (
-                abs(r - accent[0]) <= tolerance
-                and abs(g - accent[1]) <= tolerance
-                and abs(b - accent[2]) <= tolerance
-            ):
-                before_accent += 1
-            if max(diff_pixels[x, y]) > 12:
-                border_changed += 1
-    if (before_accent / border_total) >= 0.50:
-        return False
-    if (border_changed / border_total) < 0.70:
-        return False
-    return True
-
-
-def select_popup_card(
-    before,
-    after,
-    accent: tuple[int, int, int],
-    expected_widths: list[tuple[float, int]],
-) -> tuple[int, int, int, int, float]:
-    """Identify the unique newly-opened popup card or fail without writing."""
-    candidates = detect_card(after, accent)
-    width_matched: list[tuple[int, int, int, int, float]] = []
-    for left, top, right, bottom in candidates:
-        physical_width = right - left + 1
-        for scale, expected in expected_widths:
-            if abs(physical_width - expected) <= 2:
-                width_matched.append((left, top, right, bottom, scale))
-                break
-    if not width_matched:
-        found = ", ".join(f"{right - left + 1}px" for left, _, right, _ in candidates)
-        raise AssertionError(f"detected widths: {found or 'none'}")
-
-    verified = [
-        candidate
-        for candidate in width_matched
-        if verify_popup_candidate(before, after, candidate[:4], accent)
-    ]
-    if not verified:
-        raise AssertionError(
-            f"{len(width_matched)} width-matched card(s) failed before/after popup verification"
+        fixture_cfg = work / "fixture-config.json"
+        fixture_cfg.write_text(
+            json.dumps(
+                {
+                    "apps": [
+                        {"name": "Browser", "command": ["/bin/true"], "workspace": 1},
+                        {"name": "Editor", "command": ["/bin/true"], "workspace": 2},
+                    ]
+                }
+            ),
+            encoding="utf-8",
         )
-    if len(verified) > 1:
-        raise AssertionError(
-            f"ambiguous popup match: {len(verified)} newly-appeared cards matched expected width"
+        raw_grab = work / "grab.png"
+        shell_qml = build_fixture_qml(
+            widget_url=(ROOT / "BarWidget.qml").resolve().as_uri(),
+            fixture_config_path=str(fixture_cfg),
+            grab_path=str(raw_grab),
+            popup_width=POPUP_WIDTH,
+            open_wait_ms=open_wait_ms,
         )
-    return verified[0]
+        (config_dir / "shell.qml").write_text(shell_qml, encoding="utf-8")
 
+        env = os.environ.copy()
+        env["QT_QPA_PLATFORMTHEME"] = ""
+        env["QT_STYLE_OVERRIDE"] = ""
+        proc = subprocess.run(
+            ["quickshell", "-p", str(config_dir), "--no-color"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=15,
+        )
+        logical_w, logical_h, expected_w = parse_fixture_output(proc.stdout)
+        if not raw_grab.is_file():
+            raise AssertionError(f"{locale}: fixture did not write grab image")
+        png_bytes = raw_grab.read_bytes()
 
-def monitor_scales() -> list[float]:
-    try:
-        result = run(["hyprctl", "monitors", "-j"], check=True)
-        monitors = json.loads(result.stdout)
-    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
-        return [1.0]
-    scales = []
-    for monitor in monitors:
-        try:
-            scale = float(monitor.get("scale", 1.0))
-        except (TypeError, ValueError):
-            scale = 1.0
-        if scale > 0 and scale not in scales:
-            scales.append(scale)
-    return scales or [1.0]
+    physical_w, physical_h = png_dimensions(png_bytes)
+    shot = out_dir / f"{locale}.png"
+    write_private_bytes(shot, png_bytes)
+    scale = round(physical_w / logical_w, 2) if logical_w else 1.0
+    return {
+        "locale": locale,
+        "screenshot": str(shot),
+        "physical": [physical_w, physical_h],
+        "logical": [logical_w, logical_h],
+        "expectedLogicalWidth": expected_w,
+        "scale": scale,
+    }
 
 
 def main() -> int:
-    if Image is None or ImageChops is None:
+    if Image is None:
         print("SKIP ui-capture: Pillow is not installed (python3-pil)", file=sys.stderr)
         return 2
     parser = argparse.ArgumentParser(description=__doc__)
@@ -354,8 +401,18 @@ def main() -> int:
         default=",".join(LOCALES),
         help="comma-separated locales to capture (default: en,pt-BR,es)",
     )
-    parser.add_argument("--settle", type=float, default=1.6, help="seconds to wait after language change")
-    parser.add_argument("--open-wait", type=float, default=0.9, help="seconds to wait after opening popup")
+    parser.add_argument(
+        "--settle",
+        type=float,
+        default=0.4,
+        help="seconds to wait after language change",
+    )
+    parser.add_argument(
+        "--open-wait",
+        type=float,
+        default=0.8,
+        help="seconds to wait for fixture popup layout before grabbing",
+    )
     args = parser.parse_args()
 
     locales = [item.strip() for item in args.locales.split(",") if item.strip()]
@@ -367,19 +424,12 @@ def main() -> int:
         print(f"ui-capture: unsupported locales: {unknown}", file=sys.stderr)
         return 2
 
-    for binary in ("omarchy-shell", "grim", "hyprctl"):
-        if not shutil.which(binary):
-            print(f"ui-capture: {binary} not found in PATH", file=sys.stderr)
-            print("ui-capture: run this inside an active Omarchy session", file=sys.stderr)
-            return 2
-    shell_ready = False
-    for _ in range(20):
-        if run(["omarchy-shell", "shell", "ping"]).returncode == 0:
-            shell_ready = True
-            break
-        time.sleep(0.5)
-    if not shell_ready:
-        print("ui-capture: Omarchy shell is not responding; run inside the session", file=sys.stderr)
+    if not shutil.which("quickshell"):
+        print("ui-capture: quickshell not found in PATH", file=sys.stderr)
+        return 2
+    omarchy_path = Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"))
+    if not (omarchy_path / "shell").is_dir():
+        print(f"ui-capture: Omarchy shell directory not found at {omarchy_path / 'shell'}", file=sys.stderr)
         return 2
 
     try:
@@ -387,17 +437,12 @@ def main() -> int:
     except AssertionError as exc:
         print(f"ui-capture: {exc}", file=sys.stderr)
         return 2
+
     config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     language_file = config_home / "omarchy" / "language"
     original_language = language_file.read_bytes() if language_file.exists() else None
-    accent = accent_rgb()
-    scales = monitor_scales()
-
-    def hide() -> None:
-        run(["omarchy-shell", "-q", PLUGIN_ID, "hide"])
 
     def restore() -> None:
-        hide()
         if original_language is None:
             try:
                 language_file.unlink()
@@ -416,95 +461,39 @@ def main() -> int:
 
     captures = []
     try:
-        hide()
         language_file.parent.mkdir(parents=True, exist_ok=True)
         for locale in locales:
             language_file.write_text(locale + "\n", encoding="utf-8")
             time.sleep(args.settle)
-            expected_widths = [
-                (scale, round(POPUP_WIDTH * scale)) for scale in scales
-            ]
-            shot = out_dir / f"{locale}.png"
-            matched = None
-            unmatched_note = ""
-            for _attempt in range(3):
-                hide()
-                time.sleep(0.3)
-                before_image = screenshot_image(capture_png())
-                opened = run(["omarchy-shell", "-q", PLUGIN_ID, "togglePopup"])
-                time.sleep(args.open_wait)
-                if opened.returncode != 0:
-                    hide()
-                    unmatched_note = f"togglePopup failed: {opened.stderr.strip()}"
-                    time.sleep(0.8)
-                    continue
-                after_image = screenshot_image(capture_png())
-                hide()
-                time.sleep(0.2)
-                try:
-                    matched = select_popup_card(
-                        before_image, after_image, accent, expected_widths
-                    )
-                except AssertionError as exc:
-                    unmatched_note = str(exc)
-                    time.sleep(0.8)
-                    continue
-                left, top, right, bottom, scale = matched
-                cropped = after_image.crop((left, top, right + 1, bottom + 1))
-                buffer = io.BytesIO()
-                cropped.save(buffer, format="PNG")
-                write_private_bytes(shot, buffer.getvalue())
-                break
-            if not matched:
-                expected = ", ".join(
-                    f"{width}px @ scale {scale:g}" for scale, width in expected_widths
-                )
-                raise AssertionError(
-                    f"{locale}: popup width not found ({unmatched_note}; expected: {expected})"
-                )
-            left, top, right, bottom, scale = matched
-            physical_width = right - left + 1
-            physical_height = bottom - top + 1
-            captures.append(
-                {
-                    "locale": locale,
-                    "screenshot": str(shot),
-                    "bbox": [left, top, right, bottom],
-                    "physical": [physical_width, physical_height],
-                    "logical": [round(physical_width / scale, 1), round(physical_height / scale, 1)],
-                    "scale": scale,
-                }
+            entry = capture_locale_fixture(
+                locale=locale,
+                omarchy_path=omarchy_path,
+                out_dir=out_dir,
+                open_wait_ms=max(200, int(args.open_wait * 1000)),
             )
+            captures.append(entry)
             print(
-                f"{locale}: card {physical_width}x{physical_height}px "
-                f"({captures[-1]['logical'][0]:g}x{captures[-1]['logical'][1]:g} logical @ {scale:g})"
+                f"{locale}: card {entry['physical'][0]}x{entry['physical'][1]}px "
+                f"({entry['logical'][0]}x{entry['logical'][1]} logical @ {entry['scale']:g})"
             )
 
-        if len(captures) > 1:
-            heights = [item["physical"][1] for item in captures]
-            if max(heights) - min(heights) > 2:
-                details = ", ".join(
-                    f"{item['locale']}={item['physical'][1]}px" for item in captures
-                )
-                raise AssertionError(
-                    f"popup height differs across locales (wrapped text?): {details}"
-                )
+        verify_locale_heights(captures)
 
         summary = {
+            "mode": "isolated-quickshell-fixture",
             "popupWidth": POPUP_WIDTH,
-            "accent": list(accent),
             "captures": captures,
         }
         write_private_bytes(
             out_dir / "summary.json",
             (json.dumps(summary, indent=2) + "\n").encode("utf-8"),
         )
-        print(f"UI capture OK: {len(captures)} locale(s), screenshots in {out_dir}")
+        print(f"UI capture OK: {len(captures)} locale(s), isolated fixture grabs in {out_dir}")
         return 0
     except KeyboardInterrupt:
         print("ui-capture: interrupted", file=sys.stderr)
         return 130
-    except AssertionError as exc:
+    except (AssertionError, subprocess.TimeoutExpired) as exc:
         print(f"UI capture failed: {exc}", file=sys.stderr)
         return 1
     finally:

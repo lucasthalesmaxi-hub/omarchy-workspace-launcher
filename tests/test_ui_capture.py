@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Privacy and safety checks for tests/ui-capture.py.
 
-The live capture helper must create private output directories, reject unsafe
-existing destinations, never persist full-screen screenshots, write files
-atomically with mode 0600 and replace symlinks without following them. These
-checks run without a display, grim or Pillow.
+The capture helper must render only inside an isolated Quickshell fixture
+(never invoking grim or capturing the user's desktop), create private 0700
+output directories, reject unsafe existing destinations, write files atomically
+with mode 0600 and replace symlinks without following them. These checks run
+without a display, quickshell or Pillow.
 """
 
 from __future__ import annotations
@@ -124,74 +125,65 @@ def main() -> int:
         if sorted(item.name for item in private.iterdir()) != ["locale.png"]:
             raise AssertionError("temporary files were left behind in the output directory")
 
-        if module.Image is not None:
-            accent = (69, 125, 243)
+        qml = module.build_fixture_qml(
+            widget_url="file:///tmp/BarWidget.qml",
+            fixture_config_path="/tmp/fixture.json",
+            grab_path="/tmp/grab.png",
+            popup_width=440,
+            open_wait_ms=800,
+        )
+        for token in (
+            "ShellRoot",
+            "FloatingWindow",
+            "BorderSurface",
+            "workspaceLauncherPopup",
+            "frame.grabToImage",
+        ):
+            if token not in qml:
+                raise AssertionError(f"fixture QML is missing {token}")
 
-            def draw_card(img, left: int, top: int, right: int, bottom: int, fill=(24, 24, 32)) -> None:
-                px = img.load()
-                for y in range(top, bottom + 1):
-                    for x in range(left, right + 1):
-                        px[x, y] = fill
-                for x in range(left, right + 1):
-                    px[x, top] = accent
-                    px[x, bottom] = accent
-                for y in range(top, bottom + 1):
-                    px[left, y] = accent
-                    px[right, y] = accent
+        if module.parse_fixture_output("DEBUG qml: FIXTURE_SAVED 422 330 422\n") != (422, 330, 422):
+            raise AssertionError("failed to parse valid FIXTURE_SAVED line")
+        expect_error(
+            lambda: module.parse_fixture_output("DEBUG qml: FIXTURE_ERROR width mismatch\n"),
+            "width mismatch",
+        )
+        expect_error(
+            lambda: module.parse_fixture_output("no saved marker\n"),
+            "did not produce a popup grab",
+        )
 
-            # A pre-existing window with matching width/accent in `before` must be ignored,
-            # while the newly-appeared popup in `after` is selected.
-            before = module.Image.new("RGB", (300, 140), (0, 0, 0))
-            draw_card(before, 10, 10, 90, 90, fill=(40, 40, 40))
-
-            after = before.copy()
-            draw_card(after, 150, 15, 230, 105, fill=(28, 30, 38))
-
-            cards = module.detect_card(after, accent)
-            if cards != [(10, 10, 90, 90), (150, 15, 230, 105)]:
-                raise AssertionError(f"unexpected detected card boxes: {cards}")
-
-            selected = module.select_popup_card(before, after, accent, [(1.0, 81)])
-            if selected != (150, 15, 230, 105, 1.0):
-                raise AssertionError(f"expected newly-appeared popup, got: {selected}")
-
-            # If only the pre-existing window is present (no popup opened), fail without selecting it.
-            expect_error(
-                lambda: module.select_popup_card(before, before.copy(), accent, [(1.0, 81)]),
-                "failed before/after popup verification",
-            )
-
-            # If two newly-appeared cards match, fail as ambiguous instead of guessing the first.
-            ambiguous_after = module.Image.new("RGB", (300, 140), (0, 0, 0))
-            draw_card(ambiguous_after, 10, 10, 90, 90)
-            draw_card(ambiguous_after, 150, 15, 230, 105)
-            expect_error(
-                lambda: module.select_popup_card(
-                    module.Image.new("RGB", (300, 140), (0, 0, 0)),
-                    ambiguous_after,
-                    accent,
-                    [(1.0, 81)],
-                ),
-                "ambiguous popup match",
-            )
-
-            cropped = after.crop((150, 15, 231, 106))
-            if cropped.size != (81, 91):
-                raise AssertionError(f"unexpected cropped size: {cropped.size}")
+        module.verify_locale_heights(
+            [
+                {"locale": "en", "physical": [528, 413]},
+                {"locale": "pt-BR", "physical": [528, 413]},
+            ]
+        )
+        expect_error(
+            lambda: module.verify_locale_heights(
+                [
+                    {"locale": "en", "physical": [528, 413]},
+                    {"locale": "pt-BR", "physical": [528, 430]},
+                ]
+            ),
+            "popup height differs across locales",
+        )
 
     source = (ROOT / "tests" / "ui-capture.py").read_text(encoding="utf-8")
+    if "grim" in source.replace("no `grim`", ""):
+        raise AssertionError("ui-capture.py must not invoke grim or capture the desktop")
     for needle in (
-        '["grim", "-t", "png", "-"]',
         "prepare_output_dir(args.out)",
         "write_private_bytes(shot",
         'out_dir / "summary.json"',
+        "frame.grabToImage",
     ):
         if needle not in source:
-            raise AssertionError(f"ui-capture.py is missing privacy guard: {needle}")
+            raise AssertionError(f"ui-capture.py is missing isolated capture guard: {needle}")
     if "Path(args.out)" in source:
         raise AssertionError("ui-capture.py must validate --out through prepare_output_dir")
 
-    print("UI capture privacy checks OK: private 0700 output, strict --out validation, 0600 atomic writes")
+    print("UI capture privacy checks OK: isolated Quickshell fixture, private 0700 output, 0600 atomic writes")
     return 0
 
 

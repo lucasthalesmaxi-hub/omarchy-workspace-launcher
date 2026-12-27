@@ -17,6 +17,23 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Fixed
 
+## [1.7.6] - 2026-12-27
+
+### Changed
+
+- Bumped the plugin to `1.7.6`; existing config fields remain optional and the
+  config schema stays at version `1`.
+
+### Fixed
+
+- Replaced `grim` desktop screenshot capture in `tests/ui-capture.py` with an
+  isolated Quickshell `FloatingWindow` fixture (`frame.grabToImage`) bound
+  directly to `BarWidget.qml`'s `workspaceLauncherPopup` /
+  `workspaceLauncherPopupContent` items and an isolated temporary fixture
+  config, eliminating any possibility of capturing other desktop windows.
+- Updated `tests/test_ui_capture.py` and `README.md` to verify and document the
+  isolated Quickshell fixture capture and absence of `grim`.
+
 ## [1.7.5] - 2026-12-27
 
 ### Changed
@@ -508,7 +525,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.5...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.6...HEAD
+[1.7.6]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.5...v1.7.6
 [1.7.5]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.3...v1.7.4
 [1.7.3]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.2...v1.7.3

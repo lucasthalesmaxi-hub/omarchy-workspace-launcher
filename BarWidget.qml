@@ -1896,6 +1896,7 @@ BarWidget {
 
   KeyboardPanel {
     id: popup
+    objectName: "workspaceLauncherPopup"
     anchorItem: root
     bar: root.bar
     owner: root
@@ -1907,6 +1908,7 @@ BarWidget {
 
     Item {
       id: popupKeys
+      objectName: "workspaceLauncherPopupContent"
       anchors.fill: parent
       focus: true
       Keys.priority: Keys.BeforeItem

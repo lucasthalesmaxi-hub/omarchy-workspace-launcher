@@ -320,16 +320,17 @@ qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Edge.qml
 ./tests/test-scripts.sh
 python3 tests/test_ui.py
 python3 tests/test_ui_capture.py
-# Optional live render check in an active Omarchy session (needs grim + Pillow;
+# Optional isolated popup render check in an active Omarchy session (needs quickshell + Pillow;
 # temporarily switches ~/.config/omarchy/language and restores it on exit).
-# Default: writes only cropped popup PNGs and summary.json to a new random
-# 0700 directory under $XDG_RUNTIME_DIR (or the system temporary directory).
+# Default: renders only inside an isolated Quickshell fixture (never captures the
+# desktop) and writes popup PNGs + summary.json to a new random 0700 directory
+# under $XDG_RUNTIME_DIR (or the system temporary directory).
 python3 tests/ui-capture.py
 # Or pass a new path / an existing directory owned by you with mode 0700:
 python3 tests/ui-capture.py --out /path/to/private-dir
 ```
 
-`tests/test_ui.py` runs inside `tests/test-scripts.sh` (block 44) and is also safe to run on its own. It reads the popup layout constants from `BarWidget.qml` and the three locale files, models `Style.space()`/`Style.font` at font sizes 12–14 px and fails when a critical label (keyboard hint, title, status, buttons or common app names) would wrap or elide. `tests/ui-capture.py` captures the live popup in `en`, `pt-BR` and `es` and verifies from pixels that the card width matches the 440 px logical width at the monitor scale and that all locales keep the same card height (so the hint stays on one line). For privacy it captures `grim` through stdout into memory and crops to the detected popup card before writing, so full-screen screenshots are never persisted. Output files are written atomically with mode `0600` inside a private `0700` directory (new random directory by default); `--out` rejects symlinks, non-directories, directories owned by another user and group/world-accessible directories. `tests/test_ui_capture.py` (block 45) covers those guards without requiring a display, `grim` or Pillow.
+`tests/test_ui.py` runs inside `tests/test-scripts.sh` (block 44) and is also safe to run on its own. It reads the popup layout constants from `BarWidget.qml` and the three locale files, models `Style.space()`/`Style.font` at font sizes 12–14 px and fails when a critical label (keyboard hint, title, status, buttons or common app names) would wrap or elide. `tests/ui-capture.py` renders the popup card inside an isolated Quickshell `FloatingWindow` fixture with a temporary fixture config (never invoking `grim` or capturing the user's desktop) and grabs the `BorderSurface` directly via QML `grabToImage` in `en`, `pt-BR` and `es`, verifying the logical width and identical card height across locales. Output files are written atomically with mode `0600` inside a private `0700` directory (new random directory by default); `--out` rejects symlinks, non-directories, directories owned by another user and group/world-accessible directories. `tests/test_ui_capture.py` (block 45) covers those guards without requiring a display, `quickshell` or Pillow.
 
 ### Continuous integration (GitHub Actions)
 
