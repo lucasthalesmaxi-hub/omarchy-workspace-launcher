@@ -8,7 +8,7 @@
   "tooltip.alertRules": "Hyprland rules not generated",
   "popup.searchPlaceholder": "Filter apps...",
   "popup.noMatches": "No apps match your filter.",
-  "popup.keyboardHint": "↑↓ navigate · Enter launch · 1–9 quick launch · / filter · Esc close",
+  "popup.keyboardHint": "↑↓ navigate · Enter launch · 1–9 quick · / filter · Esc close",
   "popup.settings": "Settings",
   "popup.scenes": "Scenes",
   "popup.profileTooltip": "Switch to profile %1",
