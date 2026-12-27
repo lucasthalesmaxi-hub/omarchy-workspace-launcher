@@ -17,7 +17,33 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Fixed
 
-## [1.7.2] - 2026-12-26
+## [1.7.3] - 2026-12-27
+
+### Added
+
+- Added `tests/test_ui.py` (test block 44) to validate the popup layout and
+  i18n text fit for `en`, `pt-BR` and `es` across font sizes 12–14 px, plus
+  `tests/ui-capture.py` to capture the live popup in all three locales and
+  verify the card width and equal height from pixels. README documents the
+  checks and the CI test count is now 44.
+
+### Changed
+
+- Widened the popup from 380 to 440 logical px, increased row spacing, tuned
+  the action column and used consistent Nerd Font action icons so app names
+  and the keyboard hint stay on one line; the title now uses the heading font
+  size.
+- Reworked the setup teardown button with hover/selected colors, a consistent
+  28 px height and higher contrast; refreshed `preview.png` with the current
+  English popup UI.
+- Shortened popup keyboard hints and the `pt-BR`/`es` unknown status labels so
+  they fit their containers without wrapping or eliding.
+- Bumped the plugin to `1.7.3`; existing config fields remain optional and the
+  config schema stays at version `1`.
+
+### Fixed
+
+### [1.7.2] - 2026-12-26
 
 ### Added
 
@@ -436,7 +462,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.2...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.3...HEAD
+[1.7.3]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.6.2...v1.7.0
