@@ -9,9 +9,9 @@ license=('MIT')
 depends=('python' 'hyprland')
 optdepends=('quickshell: Omarchy shell plugin runtime' 'libnotify: desktop notifications' 'fzf: terminal fallback for the keyboard menu')
 # Immutable source snapshot for v1.7.6; update _commit and sha256sums together.
-_commit=830e1a66818e41a39488d7dbca747b000856a314
+_commit=cef1b79f8dd8d4b84e953314a43af067ebd46322
 source=("${url}/archive/${_commit}.tar.gz")
-sha256sums=('6c2c3d69240f062e0c4332eb15391c4e9147eb17ec978466947531c10182fb00')
+sha256sums=('7b4592169ddedc090ac591899207ded99c7b6259ed987ec6dbbe4e229f78fb27')
 
 package() {
   cd "${srcdir}/omarchy-workspace-launcher-${_commit}"
