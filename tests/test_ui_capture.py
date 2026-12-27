@@ -126,16 +126,57 @@ def main() -> int:
 
         if module.Image is not None:
             accent = (69, 125, 243)
-            image = module.Image.new("RGB", (100, 100), (0, 0, 0))
-            pixels = image.load()
-            for x in range(10, 91):
-                pixels[x, 10] = accent
-                pixels[x, 90] = accent
-            cards = module.detect_card(image, accent)
-            if cards != [(10, 10, 90, 90)]:
+
+            def draw_card(img, left: int, top: int, right: int, bottom: int, fill=(24, 24, 32)) -> None:
+                px = img.load()
+                for y in range(top, bottom + 1):
+                    for x in range(left, right + 1):
+                        px[x, y] = fill
+                for x in range(left, right + 1):
+                    px[x, top] = accent
+                    px[x, bottom] = accent
+                for y in range(top, bottom + 1):
+                    px[left, y] = accent
+                    px[right, y] = accent
+
+            # A pre-existing window with matching width/accent in `before` must be ignored,
+            # while the newly-appeared popup in `after` is selected.
+            before = module.Image.new("RGB", (300, 140), (0, 0, 0))
+            draw_card(before, 10, 10, 90, 90, fill=(40, 40, 40))
+
+            after = before.copy()
+            draw_card(after, 150, 15, 230, 105, fill=(28, 30, 38))
+
+            cards = module.detect_card(after, accent)
+            if cards != [(10, 10, 90, 90), (150, 15, 230, 105)]:
                 raise AssertionError(f"unexpected detected card boxes: {cards}")
-            cropped = image.crop((10, 10, 91, 91))
-            if cropped.size != (81, 81):
+
+            selected = module.select_popup_card(before, after, accent, [(1.0, 81)])
+            if selected != (150, 15, 230, 105, 1.0):
+                raise AssertionError(f"expected newly-appeared popup, got: {selected}")
+
+            # If only the pre-existing window is present (no popup opened), fail without selecting it.
+            expect_error(
+                lambda: module.select_popup_card(before, before.copy(), accent, [(1.0, 81)]),
+                "failed before/after popup verification",
+            )
+
+            # If two newly-appeared cards match, fail as ambiguous instead of guessing the first.
+            ambiguous_after = module.Image.new("RGB", (300, 140), (0, 0, 0))
+            draw_card(ambiguous_after, 10, 10, 90, 90)
+            draw_card(ambiguous_after, 150, 15, 230, 105)
+            expect_error(
+                lambda: module.select_popup_card(
+                    module.Image.new("RGB", (300, 140), (0, 0, 0)),
+                    ambiguous_after,
+                    accent,
+                    [(1.0, 81)],
+                ),
+                "ambiguous popup match",
+            )
+
+            cropped = after.crop((150, 15, 231, 106))
+            if cropped.size != (81, 91):
                 raise AssertionError(f"unexpected cropped size: {cropped.size}")
 
     source = (ROOT / "tests" / "ui-capture.py").read_text(encoding="utf-8")

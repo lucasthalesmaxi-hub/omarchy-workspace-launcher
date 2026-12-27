@@ -17,6 +17,24 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Fixed
 
+## [1.7.5] - 2026-12-27
+
+### Changed
+
+- Bumped the plugin to `1.7.5`; existing config fields remain optional and the
+  config schema stays at version `1`.
+
+### Fixed
+
+- Hardened `tests/ui-capture.py` after the marketplace review finding on
+  `1.7.4`: the helper now captures a `before` frame in memory while the popup
+  is hidden and verifies `after` against `before` (`verify_popup_candidate` and
+  `select_popup_card`), requiring both the card interior and top/bottom accent
+  borders to have newly appeared before cropping. Pre-existing windows and
+  ambiguous multi-card matches now fail without writing any image.
+- Expanded `tests/test_ui_capture.py` to cover pre-existing window rejection,
+  no-popup failure without writing and ambiguous multi-card rejection.
+
 ## [1.7.4] - 2026-12-27
 
 ### Added
@@ -490,7 +508,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.4...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.5...HEAD
+[1.7.5]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.3...v1.7.4
 [1.7.3]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.1...v1.7.2

@@ -190,19 +190,22 @@ def accent_rgb() -> tuple[int, int, int]:
     return (69, 125, 243)
 
 
-def detect_card(image, accent: tuple[int, int, int]) -> list[tuple[int, int, int, int]]:
-    """Return candidate popup card boxes (left, top, right, bottom) from pixels."""
+def _accent_mask(image, accent: tuple[int, int, int], tolerance: int = 40):
     red, green, blue = image.split()
-    tolerance = 40
 
     def table(target: int) -> list[int]:
         return [255 if abs(value - target) <= tolerance else 0 for value in range(256)]
 
-    mask = ImageChops.darker(
+    return ImageChops.darker(
         ImageChops.darker(red.point(table(accent[0])), green.point(table(accent[1]))),
         blue.point(table(accent[2])),
     )
-    width, height = image.size
+
+
+def detect_card(image, accent: tuple[int, int, int]) -> list[tuple[int, int, int, int]]:
+    """Return candidate popup card boxes (left, top, right, bottom) from pixels."""
+    mask = _accent_mask(image, accent)
+    width, _ = image.size
     data = mask.tobytes()
     runs: list[tuple[int, int, int]] = []
     # The popup border is a long horizontal accent run at the top and bottom.
@@ -225,6 +228,94 @@ def detect_card(image, accent: tuple[int, int, int]) -> list[tuple[int, int, int
     if not cards:
         raise AssertionError("popup border not found in screenshot")
     return cards
+
+
+def verify_popup_candidate(
+    before,
+    after,
+    box: tuple[int, int, int, int],
+    accent: tuple[int, int, int],
+    tolerance: int = 40,
+) -> bool:
+    """Confirm that `box` newly appeared in `after` rather than being an existing window."""
+    if before.size != after.size:
+        return False
+    left, top, right, bottom = box
+    crop_box = (left, top, right + 1, bottom + 1)
+    before_crop = before.crop(crop_box)
+    after_crop = after.crop(crop_box)
+    diff = ImageChops.difference(before_crop, after_crop)
+    diff_bytes = diff.tobytes()
+    total_pixels = (right - left + 1) * (bottom - top + 1)
+    if total_pixels <= 0:
+        return False
+    changed_pixels = sum(
+        1
+        for i in range(0, len(diff_bytes), 3)
+        if max(diff_bytes[i], diff_bytes[i + 1], diff_bytes[i + 2]) > 12
+    )
+    if (changed_pixels / total_pixels) < 0.50:
+        return False
+
+    before_pixels = before_crop.load()
+    diff_pixels = diff.load()
+    crop_w = right - left + 1
+    crop_h = bottom - top + 1
+    border_rows = (0, crop_h - 1)
+    border_total = crop_w * len(border_rows)
+    before_accent = 0
+    border_changed = 0
+    for y in border_rows:
+        for x in range(crop_w):
+            r, g, b = before_pixels[x, y]
+            if (
+                abs(r - accent[0]) <= tolerance
+                and abs(g - accent[1]) <= tolerance
+                and abs(b - accent[2]) <= tolerance
+            ):
+                before_accent += 1
+            if max(diff_pixels[x, y]) > 12:
+                border_changed += 1
+    if (before_accent / border_total) >= 0.50:
+        return False
+    if (border_changed / border_total) < 0.70:
+        return False
+    return True
+
+
+def select_popup_card(
+    before,
+    after,
+    accent: tuple[int, int, int],
+    expected_widths: list[tuple[float, int]],
+) -> tuple[int, int, int, int, float]:
+    """Identify the unique newly-opened popup card or fail without writing."""
+    candidates = detect_card(after, accent)
+    width_matched: list[tuple[int, int, int, int, float]] = []
+    for left, top, right, bottom in candidates:
+        physical_width = right - left + 1
+        for scale, expected in expected_widths:
+            if abs(physical_width - expected) <= 2:
+                width_matched.append((left, top, right, bottom, scale))
+                break
+    if not width_matched:
+        found = ", ".join(f"{right - left + 1}px" for left, _, right, _ in candidates)
+        raise AssertionError(f"detected widths: {found or 'none'}")
+
+    verified = [
+        candidate
+        for candidate in width_matched
+        if verify_popup_candidate(before, after, candidate[:4], accent)
+    ]
+    if not verified:
+        raise AssertionError(
+            f"{len(width_matched)} width-matched card(s) failed before/after popup verification"
+        )
+    if len(verified) > 1:
+        raise AssertionError(
+            f"ambiguous popup match: {len(verified)} newly-appeared cards matched expected width"
+        )
+    return verified[0]
 
 
 def monitor_scales() -> list[float]:
@@ -339,6 +430,7 @@ def main() -> int:
             for _attempt in range(3):
                 hide()
                 time.sleep(0.3)
+                before_image = screenshot_image(capture_png())
                 opened = run(["omarchy-shell", "-q", PLUGIN_ID, "togglePopup"])
                 time.sleep(args.open_wait)
                 if opened.returncode != 0:
@@ -346,29 +438,23 @@ def main() -> int:
                     unmatched_note = f"togglePopup failed: {opened.stderr.strip()}"
                     time.sleep(0.8)
                     continue
-                image = screenshot_image(capture_png())
+                after_image = screenshot_image(capture_png())
                 hide()
                 time.sleep(0.2)
-                candidates = detect_card(image, accent)
-                for left, top, right, bottom in candidates:
-                    physical_width = right - left + 1
-                    for scale, expected in expected_widths:
-                        if abs(physical_width - expected) <= 2:
-                            matched = (left, top, right, bottom, scale)
-                            break
-                    if matched:
-                        break
-                if matched:
-                    cropped = image.crop((left, top, right + 1, bottom + 1))
-                    buffer = io.BytesIO()
-                    cropped.save(buffer, format="PNG")
-                    write_private_bytes(shot, buffer.getvalue())
-                    break
-                found = ", ".join(
-                    f"{right - left + 1}px" for left, _, right, _ in candidates
-                )
-                unmatched_note = f"detected widths: {found or 'none'}"
-                time.sleep(0.8)
+                try:
+                    matched = select_popup_card(
+                        before_image, after_image, accent, expected_widths
+                    )
+                except AssertionError as exc:
+                    unmatched_note = str(exc)
+                    time.sleep(0.8)
+                    continue
+                left, top, right, bottom, scale = matched
+                cropped = after_image.crop((left, top, right + 1, bottom + 1))
+                buffer = io.BytesIO()
+                cropped.save(buffer, format="PNG")
+                write_private_bytes(shot, buffer.getvalue())
+                break
             if not matched:
                 expected = ", ".join(
                     f"{width}px @ scale {scale:g}" for scale, width in expected_widths

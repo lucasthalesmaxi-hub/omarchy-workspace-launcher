@@ -1,6 +1,6 @@
 # Maintainer: Lucas Thales Maxi <lucasthalesmaxi-hub@users.noreply.github.com>
 pkgname=omarchy-workspace-launcher
-pkgver=1.7.4
+pkgver=1.7.5
 pkgrel=1
 pkgdesc='Omarchy Quickshell plugin for launching app workspaces and managing setup profiles'
 arch=('any')
@@ -8,7 +8,7 @@ url='https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher'
 license=('MIT')
 depends=('python' 'hyprland')
 optdepends=('quickshell: Omarchy shell plugin runtime' 'libnotify: desktop notifications' 'fzf: terminal fallback for the keyboard menu')
-# Immutable source snapshot for v1.7.4; update _commit and sha256sums together.
+# Immutable source snapshot for v1.7.5; update _commit and sha256sums together.
 _commit=3a9c738748f2c5e9bab6b10c4019b007b63b5b44
 source=("${url}/archive/${_commit}.tar.gz")
 sha256sums=('e6d15d884704b46c52a60dc2482dab31c1646f57e4f6ef18cf460959ca8b4fcd')
