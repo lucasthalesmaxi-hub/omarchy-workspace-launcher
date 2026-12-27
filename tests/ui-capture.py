@@ -7,29 +7,38 @@ card border from pixels and verifies:
   * the popup height is identical across locales (a wrapped hint or row would
     make one locale taller than the others).
 
+Privacy: screenshots are captured into memory, cropped to the popup card region
+and only the cropped PNGs plus summary.json are written to a private (0700)
+output directory with 0600 files. By default a new random directory is created
+under $XDG_RUNTIME_DIR (or the system temporary directory). `--out` accepts a
+new path or an existing directory owned by the current user with mode 0700;
+symlinks, files and group/world-accessible directories are rejected.
+
 This script temporarily switches ~/.config/omarchy/language, restores it on
-exit, closes the popup afterwards and needs `grim` plus Pillow. Use `--out` to
-keep the full-screen captures and `summary.json` for visual inspection.
+exit, closes the popup afterwards and needs `grim` plus Pillow.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 try:
     from PIL import Image, ImageChops
 except ImportError:  # pragma: no cover - depends on the host
-    print("SKIP ui-capture: Pillow is not installed (python3-pil)", file=sys.stderr)
-    raise SystemExit(2)
+    Image = None
+    ImageChops = None
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCALES = ("en", "pt-BR", "es")
@@ -55,6 +64,118 @@ def run(command: list[str], *, check: bool = False) -> subprocess.CompletedProce
     )
 
 
+def _safe_runtime_root() -> Path:
+    candidate = os.environ.get("XDG_RUNTIME_DIR")
+    if candidate:
+        path = Path(candidate)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            pass
+        else:
+            if (
+                stat.S_ISDIR(info.st_mode)
+                and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) & 0o077 == 0
+            ):
+                return path
+    return Path(tempfile.gettempdir())
+
+
+def validate_private_dir(path: Path) -> None:
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise AssertionError(f"cannot inspect output directory {path}: {exc}") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise AssertionError(f"refusing output directory {path}: symlink")
+    if not stat.S_ISDIR(info.st_mode):
+        raise AssertionError(f"refusing output directory {path}: not a directory")
+    if info.st_uid != os.geteuid():
+        raise AssertionError(f"refusing output directory {path}: owned by another user")
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o077:
+        raise AssertionError(
+            f"refusing output directory {path}: directory is not private "
+            f"(mode {mode:04o}; use a new path or chmod 700)"
+        )
+
+
+def prepare_output_dir(out: str | None) -> Path:
+    if out is None:
+        base = _safe_runtime_root()
+        try:
+            return Path(
+                tempfile.mkdtemp(prefix="workspace-launcher-ui-capture-", dir=str(base))
+            )
+        except OSError as exc:
+            raise AssertionError(
+                f"cannot create private output directory under {base}: {exc}"
+            ) from exc
+
+    path = Path(out).expanduser()
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        parent = path.parent
+        if not parent.is_dir():
+            raise AssertionError(f"output parent directory does not exist: {parent}") from None
+        try:
+            os.mkdir(path, 0o700)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise AssertionError(f"cannot create output directory {path}: {exc}") from exc
+        else:
+            os.chmod(path, 0o700)
+            return path
+    validate_private_dir(path)
+    return path
+
+
+def write_private_bytes(path: Path, data: bytes) -> None:
+    """Atomically write `data` with mode 0600, replacing symlinks without following them."""
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def capture_png() -> bytes:
+    result = subprocess.run(
+        ["grim", "-t", "png", "-"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", "replace").strip()
+        raise AssertionError(f"grim failed: {detail or f'exit {result.returncode}'}")
+    if not result.stdout:
+        raise AssertionError("grim returned no image data")
+    return result.stdout
+
+
+def screenshot_image(data: bytes):
+    if Image is None:
+        raise AssertionError("Pillow is not installed (python3-pil)")
+    try:
+        image = Image.open(io.BytesIO(data))
+        image.load()
+        return image.convert("RGB")
+    except Exception as exc:
+        raise AssertionError(f"cannot decode screenshot: {exc}") from exc
+
+
 def accent_rgb() -> tuple[int, int, int]:
     config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     colors = config_home / "omarchy" / "current" / "theme" / "colors.toml"
@@ -69,9 +190,8 @@ def accent_rgb() -> tuple[int, int, int]:
     return (69, 125, 243)
 
 
-def detect_card(shot: Path, accent: tuple[int, int, int]) -> list[tuple[int, int, int, int]]:
+def detect_card(image, accent: tuple[int, int, int]) -> list[tuple[int, int, int, int]]:
     """Return candidate popup card boxes (left, top, right, bottom) from pixels."""
-    image = Image.open(shot).convert("RGB")
     red, green, blue = image.split()
     tolerance = 40
 
@@ -125,11 +245,18 @@ def monitor_scales() -> list[float]:
 
 
 def main() -> int:
+    if Image is None or ImageChops is None:
+        print("SKIP ui-capture: Pillow is not installed (python3-pil)", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--out",
-        default=str(Path(os.environ.get("TMPDIR", "/tmp")) / "workspace-launcher-ui-capture"),
-        help="directory for screenshots and summary.json",
+        default=None,
+        help=(
+            "private output directory (default: a new random 0700 directory under "
+            "$XDG_RUNTIME_DIR or the system temporary directory); an existing "
+            "directory must be owned by you and have mode 0700"
+        ),
     )
     parser.add_argument(
         "--locales",
@@ -164,8 +291,11 @@ def main() -> int:
         print("ui-capture: Omarchy shell is not responding; run inside the session", file=sys.stderr)
         return 2
 
-    out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        out_dir = prepare_output_dir(args.out)
+    except AssertionError as exc:
+        print(f"ui-capture: {exc}", file=sys.stderr)
+        return 2
     config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     language_file = config_home / "omarchy" / "language"
     original_language = language_file.read_bytes() if language_file.exists() else None
@@ -211,14 +341,15 @@ def main() -> int:
                 time.sleep(0.3)
                 opened = run(["omarchy-shell", "-q", PLUGIN_ID, "togglePopup"])
                 time.sleep(args.open_wait)
-                run(["grim", str(shot)], check=True)
-                hide()
-                time.sleep(0.2)
                 if opened.returncode != 0:
+                    hide()
                     unmatched_note = f"togglePopup failed: {opened.stderr.strip()}"
                     time.sleep(0.8)
                     continue
-                candidates = detect_card(shot, accent)
+                image = screenshot_image(capture_png())
+                hide()
+                time.sleep(0.2)
+                candidates = detect_card(image, accent)
                 for left, top, right, bottom in candidates:
                     physical_width = right - left + 1
                     for scale, expected in expected_widths:
@@ -228,6 +359,10 @@ def main() -> int:
                     if matched:
                         break
                 if matched:
+                    cropped = image.crop((left, top, right + 1, bottom + 1))
+                    buffer = io.BytesIO()
+                    cropped.save(buffer, format="PNG")
+                    write_private_bytes(shot, buffer.getvalue())
                     break
                 found = ", ".join(
                     f"{right - left + 1}px" for left, _, right, _ in candidates
@@ -274,8 +409,9 @@ def main() -> int:
             "accent": list(accent),
             "captures": captures,
         }
-        (out_dir / "summary.json").write_text(
-            json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+        write_private_bytes(
+            out_dir / "summary.json",
+            (json.dumps(summary, indent=2) + "\n").encode("utf-8"),
         )
         print(f"UI capture OK: {len(captures)} locale(s), screenshots in {out_dir}")
         return 0

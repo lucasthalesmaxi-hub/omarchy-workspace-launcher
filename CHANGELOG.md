@@ -17,6 +17,34 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Fixed
 
+## [1.7.4] - 2026-12-27
+
+### Added
+
+- Added `tests/test_ui_capture.py` (test block 45) covering the privacy and
+  safety guards of `tests/ui-capture.py` without a display, `grim` or Pillow:
+  private 0700 output directories, rejection of symlinks/files/other-owner or
+  group/world-accessible `--out` paths, atomic 0600 writes that replace
+  symlinks without following them, and popup card detection/cropping.
+
+### Changed
+
+- Bumped the plugin to `1.7.4`; existing config fields remain optional and the
+  config schema stays at version `1`.
+
+### Fixed
+
+- Hardened `tests/ui-capture.py` after the marketplace review finding: `grim`
+  output is now piped through stdout into memory and cropped to the detected
+  popup card, so full-screen screenshots are never written to disk. Output
+  defaults to a new random private `0700` directory under `$XDG_RUNTIME_DIR`
+  (falling back to the system temporary directory); `--out` accepts only a new
+  path or an existing directory owned by the caller with mode `0700` and
+  rejects symlinks, non-directories and group/world-accessible modes.
+  Screenshots and `summary.json` are written atomically with mode `0600`
+  (file symlinks are replaced, never followed). Updated README privacy notes
+  and the CI test count to 45.
+
 ## [1.7.3] - 2026-12-27
 
 ### Added
@@ -462,7 +490,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.3...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.4...HEAD
+[1.7.4]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.3...v1.7.4
 [1.7.3]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.0...v1.7.1

@@ -2868,4 +2868,7 @@ grep -Fq 'omarchy plugin enable ltm.workspace-launcher' "$ROOT/packaging/aur/REA
 echo "44) Test popup UI layout and i18n text-fit metrics"
 python3 "$ROOT/tests/test_ui.py"
 
+echo "45) Test live UI capture privacy guards"
+python3 "$ROOT/tests/test_ui_capture.py"
+
 echo "All tests passed."
