@@ -1255,9 +1255,12 @@ for tpl in work gaming minimal; do
   printf '%s\n' "$TPL_RULES" >"$TMP/template-$tpl.lua"
   luac -p "$TMP/template-$tpl.lua"
 done
-jq -e '(.apps | length) == 3 and .apps[0].name == "Google Chrome" and .apps[2].workspace == 3' "$TMP/template-work.json" >/dev/null
-jq -e '(.apps | length) == 4 and .apps[0].name == "Steam" and .apps[3].workspace == 4' "$TMP/template-gaming.json" >/dev/null
-jq -e '(.apps | length) == 2 and .notify == false and .apps[1].workspace == 2' "$TMP/template-minimal.json" >/dev/null
+jq -e '(.apps | length) == 3 and .apps[0].name == "Google Chrome" and .apps[2].workspace == 3 and .icon == "󰈙"' "$TMP/template-work.json" >/dev/null
+jq -e '(.apps | length) == 4 and .apps[0].name == "Steam" and .apps[3].workspace == 4 and .icon == "󰊗"' "$TMP/template-gaming.json" >/dev/null
+jq -e '(.apps | length) == 2 and .notify == false and .apps[1].workspace == 2 and .icon == "󰕰"' "$TMP/template-minimal.json" >/dev/null
+jq -e '.icon == "󰕰"' "$ROOT/examples/workspace-launcher.json" >/dev/null
+grep -Fq 'return root.configIcon !== "" ? root.configIcon : "󰕰"' "$ROOT/BarWidget.qml"
+grep -Fq 'icon: "󰕰"' "$ROOT/BarWidget.qml"
 cp "$TMP/template-minimal.json" "$TMP/template-minimal-before.json"
 if "$GEN" --init "$TMP/template-minimal.json" --template gaming >/dev/null 2>&1; then
   echo "expected --template to refuse overwriting without --force" >&2

@@ -345,7 +345,7 @@ BarWidget {
     var overrideIcon = root.sanitizeIcon(root.setting("icon", "") || "")
     if (overrideIcon !== "") return overrideIcon
     if (root.profiles.length > 0 && root.activeProfileIcon !== "") return root.activeProfileIcon
-    return root.configIcon !== "" ? root.configIcon : "󰊗"
+    return root.configIcon !== "" ? root.configIcon : "󰕰"
   }
 
   readonly property string computedTooltip: {
@@ -1333,7 +1333,7 @@ BarWidget {
       })
     }
     return {
-      icon: "󰊗",
+      icon: "󰕰",
       notify: true,
       launchGraceSeconds: 20,
       apps: apps

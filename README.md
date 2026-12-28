@@ -94,7 +94,7 @@ LAUNCH=~/.config/omarchy/plugins/ltm.workspace-launcher/bin/launch-setup
 
    ```json
    {
-     "icon": "󰊗",
+     "icon": "󰕰",
      "notify": true,
      "launchGraceSeconds": 20,
      "keybind": "SUPER + SHIFT + W",
@@ -197,7 +197,7 @@ Popup rows support inline **Edit** (`name`, `workspace`, `class`), **Remove** (c
 printf '%s\n' '{"name":"Chrome","workspace":2,"class":"google-chrome"}' | "$GEN" --update-app 1
 printf '%s\n' '{"workspace":4}' | "$GEN" --profile Work --update-app 2
 "$GEN" --remove-app 3
-printf '%s\n' '{"icon":"󰊗","notify":true,"keybind":"SUPER + SHIFT + W","requireAC":false}' | "$GEN" --update-config
+printf '%s\n' '{"icon":"󰕰","notify":true,"keybind":"SUPER + SHIFT + W","requireAC":false}' | "$GEN" --update-config
 "$LAUNCH" --app "Chrome" --force         # bypass open/grace checks
 "$LAUNCH" --status                       # JSON per-app state + warnings + AC state
 ```
@@ -488,7 +488,7 @@ are no errors and `1` otherwise (warnings such as missing rules or missing
 
 ```json
 {
-  "icon": "󰊗",
+  "icon": "󰕰",
   "notify": true,
   "launchGraceSeconds": 20,
   "keybind": "SUPER + SHIFT + W",

@@ -43,6 +43,11 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
   line with a check glyph ("All set" / "Tudo pronto" / "Todo listo") without
   the disabled-button fill, and "End setup" is a ghost button (hover-only
   fill) instead of the loudest filled element in the popup.
+- Default bar icon switched from the gamepad glyph (`md-gamepad_variant`) to
+  the neutral `md-view_grid` glyph so the launcher reads as "apps in
+  workspaces" instead of "games"; the bundled `gaming` template and the
+  README work-profile example keep their thematic icons (`md-gamepad_variant`
+  and `md-file_document`).
 
 ### Fixed
 
