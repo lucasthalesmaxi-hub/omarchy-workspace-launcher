@@ -11,6 +11,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-28
+
 ### Added
 
 - Workspace tiling preview in `Settings.qml` (`WorkspacePreview.qml`) built
@@ -34,6 +36,9 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Changed
 
+- Bumped the plugin to `1.8.0`; existing config fields remain optional, the
+  config schema stays at version `1` and the new `badge` value `Progress`
+  becomes the default (explicit `badge` settings are kept).
 - Added the default bar badge mode `Progress`: a thin accent capsule beside
   the icon filled by the proportion of configured apps actually open (animated
   with `Style.duration` as windows map) that disappears together with the icon
@@ -53,8 +58,6 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
   workspaces" instead of "games"; the bundled `gaming` template and the
   README work-profile example keep their thematic icons (`md-gamepad_variant`
   and `md-file_document`).
-
-### Fixed
 
 ## [1.7.6] - 2026-12-27
 
@@ -564,7 +567,8 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 - App autodiscovery via `.desktop` (`--discover`), initial configuration
   creation (`--init`), popup status and `en`/`pt-BR` support.
 
-[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.6...HEAD
+[Unreleased]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.6...v1.8.0
 [1.7.6]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.5...v1.7.6
 [1.7.5]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher/compare/v1.7.3...v1.7.4
