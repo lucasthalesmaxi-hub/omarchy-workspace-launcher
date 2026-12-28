@@ -213,9 +213,13 @@ BarWidget {
   readonly property int badgeOpen: root.svc ? root.svc.openCount : (root.localStatusLoaded ? root.localOpenCount : 0)
   readonly property int badgeLaunching: root.svc ? root.svc.launchingCount : (root.localStatusLoaded ? root.localStatusCount("launching") : 0)
   readonly property int badgeProgressCount: Math.min(root.badgeTotal, root.badgeOpen + root.badgeLaunching)
-  readonly property bool badgeIncomplete: root.badgeTotal > 0 && root.badgeProgressCount < root.badgeTotal
-  readonly property string badgeCountText: root.badgeMode === "Count" && !root.vertical && root.badgeTotal > 0
-    ? Commons.I18n.formatNumber(root.badgeProgressCount) + "/" + Commons.I18n.formatNumber(root.badgeTotal)
+  readonly property int badgeMissingCount: Math.max(0, root.badgeTotal - root.badgeProgressCount)
+  readonly property bool badgeIncomplete: root.badgeTotal > 0 && root.badgeMissingCount > 0
+  // Count shows only what is still missing: the actionable number. It goes
+  // away once every configured app is open (or starting), so the resting bar
+  // stays quiet; the tooltip keeps the full "open/total" summary.
+  readonly property string badgeCountText: root.badgeMode === "Count" && !root.vertical && root.badgeMissingCount > 0
+    ? Commons.I18n.formatNumber(root.badgeMissingCount)
     : ""
   readonly property bool badgeHighlightActive: root.badgeMode === "Highlight" && root.badgeIncomplete
   readonly property bool badgeDotVisible: root.badgeMode === "Dot" && (root.badgeIncomplete || root.alertActive)
@@ -1826,7 +1830,7 @@ BarWidget {
     activeColor: root.alertActive ? root.urgentColor : Commons.Color.accent
     tooltipText: root.computedTooltip
     Accessible.role: Accessible.Button
-    Accessible.name: strings.t("tooltip.liveCount").arg(Commons.I18n.formatNumber(root.badgeProgressCount)).arg(Commons.I18n.formatNumber(root.badgeTotal))
+    Accessible.name: strings.t("tooltip.pendingCount").arg(Commons.I18n.formatNumber(root.badgeMissingCount))
     Accessible.description: root.computedTooltip
     onPressed: function(mouseButton) {
       root.handleBarPress(mouseButton)
@@ -1877,8 +1881,12 @@ BarWidget {
   Edge {
     id: edgeDetector
     readonly property var barWindow: button.QsWindow.window
-    statusText: Commons.I18n.formatNumber(root.badgeProgressCount) + "/" + Commons.I18n.formatNumber(root.badgeTotal)
-    statusColor: root.badgeIncomplete ? Commons.Color.accent : "#4ADE80"
+    statusText: root.badgeTotal === 0
+      ? ""
+      : (root.badgeMissingCount > 0
+        ? Commons.I18n.formatNumber(root.badgeMissingCount)
+        : (root.badgeLaunching > 0 ? "…" : "󰄬"))
+    statusColor: (root.badgeIncomplete || root.badgeLaunching > 0) ? Commons.Color.accent : "#4ADE80"
     screen: barWindow ? barWindow.screen : null
     visible: root.edgeGestureEnabled && barWindow !== null && root.bar !== null && root.bar.position !== "right"
     onReached: if (!root.popupOpen && root.edgeGestureEnabled) {
@@ -2965,8 +2973,8 @@ BarWidget {
           height: Style.space(28)
           radius: Style.space(5)
           color: teardownArea.containsMouse
-            ? Style.selectedFillFor(Commons.Color.urgent, Commons.Color.urgent)
-            : Style.hoverFillFor(Commons.Color.urgent, Commons.Color.urgent)
+            ? Style.hoverFillFor(Commons.Color.urgent, Commons.Color.urgent)
+            : "transparent"
           Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
           activeFocusOnTab: visible
           Accessible.role: Accessible.Button
@@ -3006,11 +3014,11 @@ BarWidget {
             ? (root.batteryBlocked ? strings.t("popup.launchOnBattery") : strings.t("popup.launchCount").arg(root.setupMissingCount))
             : (root.badgeLaunching > 0
               ? strings.t("popup.setupStarting").arg(root.badgeProgressCount).arg(root.setupTotalCount)
-              : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount))
+              : strings.t("popup.setupComplete"))
           Accessible.description: Accessible.name
           color: root.setupMissingCount > 0
             ? (launchArea.containsMouse ? Commons.Color.accent : Style.selectedFillFor(Commons.Color.popups.text, Commons.Color.accent))
-            : Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+            : "transparent"
           Keys.onPressed: function(event) {
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
               root.launchFromPopup()
@@ -3024,7 +3032,7 @@ BarWidget {
               ? (root.batteryBlocked ? strings.t("popup.launchOnBattery") : strings.t("popup.launchCount").arg(root.setupMissingCount))
               : (root.badgeLaunching > 0
                 ? strings.t("popup.setupStarting").arg(root.badgeProgressCount).arg(root.setupTotalCount)
-                : strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount))
+                : "󰄬 " + strings.t("popup.setupComplete"))
             color: root.setupMissingCount > 0 ? Commons.Color.popups.text : Commons.Color.muted
             font.family: Style.font.family
             font.pixelSize: Style.font.body

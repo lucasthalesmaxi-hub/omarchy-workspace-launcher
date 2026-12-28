@@ -1948,6 +1948,8 @@ grep -Fq 'rulesAlert' "$ROOT/BarWidget.qml"
 grep -Fq 'id: badgeCountButton' "$ROOT/BarWidget.qml"
 grep -Fq 'id: liveDot' "$ROOT/BarWidget.qml"
 grep -Fq 'Commons.I18n.formatNumber(root.badgeProgressCount)' "$ROOT/BarWidget.qml"
+grep -Fq 'readonly property int badgeMissingCount' "$ROOT/BarWidget.qml"
+grep -Fq 'Commons.I18n.formatNumber(root.badgeMissingCount)' "$ROOT/BarWidget.qml"
 grep -Fq 'readonly property bool configAlert' "$ROOT/BarWidget.qml"
 grep -Fq 'localStatusLoaded' "$ROOT/BarWidget.qml"
 grep -Fq 'localRulesPresent' "$ROOT/BarWidget.qml"
@@ -1966,7 +1968,7 @@ grep -Fq 'unknownClassCount' "$ROOT/Service.qml"
 grep -Fq 'function countWarningCode(code)' "$ROOT/Service.qml"
 grep -Fq 'rulesFile.reload()' "$ROOT/Service.qml"
 for I18N_FILE in "$ROOT"/i18n/*.json; do
-  for BADGE_KEY in tooltip.liveCount tooltip.alertConfig tooltip.alertMissing tooltip.alertRules; do
+  for BADGE_KEY in tooltip.liveCount tooltip.pendingCount tooltip.alertConfig tooltip.alertMissing tooltip.alertRules; do
     jq -e --arg key "$BADGE_KEY" 'has($key)' "$I18N_FILE" >/dev/null
   done
 done
@@ -2577,7 +2579,11 @@ grep -Fq 'readonly property bool revealed: appRowArea.containsMouse || appRow.se
 grep -Fq 'return "#4ADE80"' "$ROOT/BarWidget.qml"
 grep -Fq 'return "#FBBF24"' "$ROOT/BarWidget.qml"
 grep -Fq 'return "#F87171"' "$ROOT/BarWidget.qml"
-grep -Fq 'strings.t("popup.setupComplete").arg(root.badgeOpen).arg(root.setupTotalCount)' "$ROOT/BarWidget.qml"
+grep -Fq 'strings.t("popup.setupComplete")' "$ROOT/BarWidget.qml"
+if grep -Fq 'strings.t("popup.setupComplete").arg' "$ROOT/BarWidget.qml"; then
+  echo "popup.setupComplete must not repeat the x/y fraction" >&2
+  exit 1
+fi
 grep -Fq '[1.6.0] - ' "$ROOT/CHANGELOG.md"
 
 echo "40) Test session orchestration, snapshot, teardown, hooks, doctor fix and service IPC"

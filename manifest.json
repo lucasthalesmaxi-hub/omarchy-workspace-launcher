@@ -110,7 +110,7 @@
           "None"
         ],
         "defaultValue": "Count",
-        "description": "Live indicator on the bar icon: Count shows open/total apps next to the icon, Dot draws an accent dot when apps are missing, Highlight colors the icon accent while apps are missing, and None turns the badge off. Alerts still use the urgent color when enabled."
+        "description": "Live indicator on the bar icon: Count shows how many configured apps are not open yet next to the icon (it disappears once everything is open or starting), Dot draws an accent dot when apps are missing, Highlight colors the icon accent while apps are missing, and None turns the badge off. Alerts still use the urgent color when enabled."
       },
       {
         "key": "alertHighlight",

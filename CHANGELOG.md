@@ -34,6 +34,16 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Changed
 
+- Bar badge `Count` now shows only how many configured apps are not open yet
+  as a single accent number (instead of the always-visible `open/total`
+  fraction) and disappears once every app is open or starting, so the resting
+  bar stays quiet; `Dot`/`Highlight` still mark apps that are missing, and the
+  tooltip keeps the full `%1/%2 open or starting` summary.
+- Popup completion row no longer repeats `(x/y)`: it becomes a plain status
+  line with a check glyph ("All set" / "Tudo pronto" / "Todo listo") without
+  the disabled-button fill, and "End setup" is a ghost button (hover-only
+  fill) instead of the loudest filled element in the popup.
+
 ### Fixed
 
 ## [1.7.6] - 2026-12-27

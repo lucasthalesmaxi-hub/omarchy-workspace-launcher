@@ -218,7 +218,7 @@ printf '%s\n' '{"icon":"󰊗","notify":true,"keybind":"SUPER + SHIFT + W","requi
 | `keybind` | string | `""` | Overrides root `keybind` during auto-sync; empty disables it. |
 | `defaultProfile` | string | `""` | Overrides `defaultProfile` when no active profile is saved. |
 | `apps` | JSON string | `""` | Advanced: non-empty JSON array overriding root `apps` (profiles still win); inline edits hidden while active. |
-| `badge` | enum `Count`/`Dot`/`Highlight`/`None` | `Count` | Live bar indicator: `open/total` count (hidden on vertical bars), accent dot, accent icon while apps are missing, or off. |
+| `badge` | enum `Count`/`Dot`/`Highlight`/`None` | `Count` | Live bar indicator: accent number of apps not open yet (hidden on vertical bars and once everything is open or starting), accent dot, accent icon while apps are missing, or off. |
 | `alertHighlight` | boolean | `true` | Urgent icon color when status/config is broken, an executable is missing, or rules are missing while apps are configured. |
 | `reminder` | enum `Off`/`Once`/`Repeat` | `Off` | Daily setup reminder after `reminderAfterHour` if today's setup was not launched/silenced. |
 | `reminderAfterHour` | integer 0–23 | `9` | Local hour after which reminders may fire. |
@@ -246,7 +246,7 @@ The service `IpcHandler` target `ltm.workspace-launcher` accepts `show`/`open`, 
 
 ### Bar badge and alert highlight
 
-`badge` controls the live indicator: `Count` shows `open/total` (accent while apps are missing), `Dot` draws an accent dot, `Highlight` colors the icon in the accent color, `None` disables it. With `alertHighlight` enabled, the icon turns urgent when the status/config is broken (fresh unconfigured `no_config`/`empty_config` is not treated as an error), a configured executable is missing, or generated rules are absent while apps are configured. The tooltip appends the live summary and alert reason in all three languages.
+`badge` controls the live indicator: `Count` shows a single accent number with how many configured apps are not open yet and hides itself once every app is open or starting (the tooltip keeps the `open/total` summary), `Dot` draws an accent dot, `Highlight` colors the icon in the accent color, `None` disables it. With `alertHighlight` enabled, the icon turns urgent when the status/config is broken (fresh unconfigured `no_config`/`empty_config` is not treated as an error), a configured executable is missing, or generated rules are absent while apps are configured. The tooltip appends the live summary and alert reason in all three languages.
 
 ### Settings panel and shell/menu integration
 

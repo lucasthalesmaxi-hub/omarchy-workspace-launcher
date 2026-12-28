@@ -276,7 +276,7 @@ def main() -> int:
                 )
 
             for key, filled in (
-                ("popup.setupComplete", data["popup.setupComplete"].replace("%1", "4").replace("%2", "4")),
+                ("popup.setupComplete", data["popup.setupComplete"]),
                 ("popup.setupStarting", data["popup.setupStarting"].replace("%1", "2").replace("%2", "4")),
                 ("popup.launchCount", data["popup.launchCount"].replace("%1", "4")),
                 ("popup.launchOnBattery", data["popup.launchOnBattery"]),
