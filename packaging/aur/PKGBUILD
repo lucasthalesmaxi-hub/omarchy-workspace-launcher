@@ -8,10 +8,10 @@ url='https://github.com/lucasthalesmaxi-hub/omarchy-workspace-launcher'
 license=('MIT')
 depends=('python' 'hyprland')
 optdepends=('quickshell: Omarchy shell plugin runtime' 'libnotify: desktop notifications' 'fzf: terminal fallback for the keyboard menu')
-# Immutable source snapshot for v1.7.6; update _commit and sha256sums together.
-_commit=cef1b79f8dd8d4b84e953314a43af067ebd46322
+# Immutable source snapshot for v1.8.0; update _commit and sha256sums together.
+_commit=b508a20c636b73b63b73a4f34dade840c98dc986
 source=("${url}/archive/${_commit}.tar.gz")
-sha256sums=('7b4592169ddedc090ac591899207ded99c7b6259ed987ec6dbbe4e229f78fb27')
+sha256sums=('b9dbafa734e8734b5f815d0ac97453d42c1bba63e11647bc5357c788be2774a0')
 
 package() {
   cd "${srcdir}/omarchy-workspace-launcher-${_commit}"
