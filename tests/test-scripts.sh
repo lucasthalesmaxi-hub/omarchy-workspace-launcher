@@ -1933,8 +1933,14 @@ fi
 jq -e '.error == "no_config"' <<<"$SVC_ERR" >/dev/null
 
 echo "31) Test live bar badge, alert highlight and badge settings"
-jq -e '.barWidget.defaults.badge == "Count" and .barWidget.defaults.alertHighlight == true' "$ROOT/manifest.json" >/dev/null
-jq -e '.barWidget.schema[] | select(.key == "badge") | .type == "enum" and .defaultValue == "Count" and (.options == ["Count", "Dot", "Highlight", "None"])' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.defaults.badge == "Progress" and .barWidget.defaults.alertHighlight == true' "$ROOT/manifest.json" >/dev/null
+jq -e '.barWidget.schema[] | select(.key == "badge") | .type == "enum" and .defaultValue == "Progress" and (.options == ["Progress", "Count", "Dot", "Highlight", "None"])' "$ROOT/manifest.json" >/dev/null
+grep -Fq 'readonly property bool badgeProgressActive' "$ROOT/BarWidget.qml"
+grep -Fq 'readonly property bool badgeProgressVisible' "$ROOT/BarWidget.qml"
+grep -Fq 'readonly property real badgeOpenRatio' "$ROOT/BarWidget.qml"
+grep -Fq 'id: badgeProgressTrack' "$ROOT/BarWidget.qml"
+grep -Fq 'id: badgeProgressFill' "$ROOT/BarWidget.qml"
+grep -Fq 'if (clean === "progress") return "Progress"' "$ROOT/BarWidget.qml"
 jq -e '.barWidget.schema[] | select(.key == "alertHighlight") | .type == "boolean" and .defaultValue == true' "$ROOT/manifest.json" >/dev/null
 grep -Fq 'readonly property string badgeMode' "$ROOT/BarWidget.qml"
 grep -Fq 'readonly property bool alertHighlightEnabled' "$ROOT/BarWidget.qml"

@@ -34,6 +34,11 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Changed
 
+- Added the default bar badge mode `Progress`: a thin accent capsule beside
+  the icon filled by the proportion of configured apps actually open (animated
+  with `Style.duration` as windows map) that disappears together with the icon
+  accent once every app is open or starting; on vertical bars only the icon
+  accent remains. `Count`, `Dot`, `Highlight` and `None` stay available.
 - Bar badge `Count` now shows only how many configured apps are not open yet
   as a single accent number (instead of the always-visible `open/total`
   fraction) and disappears once every app is open or starting, so the resting

@@ -32,7 +32,7 @@
       "keybind": "",
       "defaultProfile": "",
       "apps": "",
-      "badge": "Count",
+      "badge": "Progress",
       "alertHighlight": true,
       "reminder": "Off",
       "reminderAfterHour": 9,
@@ -104,13 +104,14 @@
         "type": "enum",
         "label": "Bar badge",
         "options": [
+          "Progress",
           "Count",
           "Dot",
           "Highlight",
           "None"
         ],
-        "defaultValue": "Count",
-        "description": "Live indicator on the bar icon: Count shows how many configured apps are not open yet next to the icon (it disappears once everything is open or starting), Dot draws an accent dot when apps are missing, Highlight colors the icon accent while apps are missing, and None turns the badge off. Alerts still use the urgent color when enabled."
+        "defaultValue": "Progress",
+        "description": "Live indicator on the bar icon: Progress (default) draws a thin accent capsule beside the icon that fills as apps open and disappears once everything is open or starting; Count shows how many configured apps are not open yet as a single accent number (also hidden once everything is open or starting); Dot draws an accent dot when apps are missing, Highlight colors the icon accent while apps are missing, and None turns the badge off. Alerts still use the urgent color when enabled."
       },
       {
         "key": "alertHighlight",

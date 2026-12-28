@@ -95,14 +95,15 @@ BarWidget {
     }
   }
   readonly property string badgeMode: {
-    var raw = root.setting("badge", "Count")
-    if (typeof raw !== "string") return "Count"
+    var raw = root.setting("badge", "Progress")
+    if (typeof raw !== "string") return "Progress"
     var clean = raw.trim().toLowerCase()
+    if (clean === "progress") return "Progress"
     if (clean === "count") return "Count"
     if (clean === "dot") return "Dot"
     if (clean === "highlight") return "Highlight"
     if (clean === "none") return "None"
-    return "Count"
+    return "Progress"
   }
   readonly property bool alertHighlightEnabled: {
     var raw = root.setting("alertHighlight", true)
@@ -221,6 +222,18 @@ BarWidget {
   readonly property string badgeCountText: root.badgeMode === "Count" && !root.vertical && root.badgeMissingCount > 0
     ? Commons.I18n.formatNumber(root.badgeMissingCount)
     : ""
+  // Progress mode: a thin capsule beside the icon filled by apps actually
+  // open (so it grows as windows map) and visible while something is still
+  // missing or starting; once everything is open it disappears with the accent.
+  readonly property real badgeOpenRatio: root.badgeTotal > 0
+    ? Math.max(0, Math.min(1, root.badgeOpen / root.badgeTotal))
+    : 0
+  readonly property bool badgeWorking: root.badgeTotal > 0 && (root.badgeMissingCount > 0 || root.badgeLaunching > 0)
+  readonly property bool badgeProgressActive: root.badgeMode === "Progress" && root.badgeWorking
+  readonly property bool badgeProgressVisible: root.badgeProgressActive && !root.vertical
+  readonly property string badgeProgressLabel: root.badgeLaunching > 0
+    ? strings.t("popup.setupStarting").arg(Commons.I18n.formatNumber(root.badgeProgressCount)).arg(Commons.I18n.formatNumber(root.badgeTotal))
+    : strings.t("tooltip.pendingCount").arg(Commons.I18n.formatNumber(root.badgeMissingCount))
   readonly property bool badgeHighlightActive: root.badgeMode === "Highlight" && root.badgeIncomplete
   readonly property bool badgeDotVisible: root.badgeMode === "Dot" && (root.badgeIncomplete || root.alertActive)
   readonly property int localOpenCount: root.localStatusCount("open")
@@ -1554,7 +1567,9 @@ BarWidget {
   implicitWidth: root.vertical ? root.barSize
     : (root.badgeCountText !== ""
       ? badgeCountButton.x + badgeCountButton.width
-      : Math.max(button.implicitWidth, Style.space(26)))
+      : (root.badgeProgressVisible
+        ? badgeProgressButton.x + badgeProgressButton.width
+        : Math.max(button.implicitWidth, Style.space(26))))
   implicitHeight: root.vertical ? Math.max(button.implicitHeight, Style.space(26)) : root.barSize
 
   TextMetrics {
@@ -1792,7 +1807,7 @@ BarWidget {
     fontSize: Style.font.body
     slotSize: Style.bar.iconSlot
     text: root.iconGlyph
-    active: root.popupOpen || root.alertActive || root.badgeHighlightActive
+    active: root.popupOpen || root.alertActive || root.badgeHighlightActive || root.badgeProgressActive
     activeColor: (root.alertActive || root.popupOpen) ? root.urgentColor : Commons.Color.accent
     tooltipText: root.computedTooltip
     Accessible.role: Accessible.Button
@@ -1837,6 +1852,62 @@ BarWidget {
     }
     onWheelMoved: function(delta) {
       root.queueBarWheel(delta)
+    }
+  }
+
+  Item {
+    id: badgeProgressButton
+    x: Style.bar.iconCanvas + root.badgeGap
+    anchors.top: parent.top
+    anchors.bottom: parent.bottom
+    visible: root.badgeProgressVisible
+    width: Style.space(16) + root.badgeIconPad * 2
+    Accessible.role: Accessible.Button
+    Accessible.name: root.badgeProgressLabel
+    Accessible.description: root.computedTooltip
+
+    Rectangle {
+      id: badgeProgressTrack
+      anchors.centerIn: parent
+      width: Style.space(16)
+      height: Math.max(Style.space(3), 3)
+      radius: height / 2
+      color: Commons.Util.alpha(root.alertActive ? root.urgentColor : Commons.Color.accent, 0.28)
+
+      Rectangle {
+        id: badgeProgressFill
+        visible: width > 0
+        width: root.badgeOpenRatio > 0
+          ? Math.max(badgeProgressTrack.height, badgeProgressTrack.width * root.badgeOpenRatio)
+          : 0
+        height: parent.height
+        radius: height / 2
+        color: root.alertActive ? root.urgentColor : Commons.Color.accent
+        Behavior on width {
+          NumberAnimation {
+            duration: Style.duration(220)
+            easing.type: Easing.Bezier
+            easing.bezierCurve: Style.easeOut
+          }
+        }
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: if (root.bar) root.bar.showTooltip(badgeProgressButton, root.computedTooltip)
+      onExited: if (root.bar) root.bar.hideTooltip(badgeProgressButton)
+      onClicked: function(mouse) {
+        root.handleBarPress(mouse.button)
+      }
+      onWheel: function(wheel) {
+        if (wheel.angleDelta.y === 0) return
+        root.queueBarWheel(wheel.angleDelta.y)
+        wheel.accepted = true
+      }
     }
   }
 
