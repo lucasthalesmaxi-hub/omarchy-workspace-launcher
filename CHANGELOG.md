@@ -13,6 +13,25 @@ section and is published as a `vX.Y.Z` git tag and GitHub Release.
 
 ### Added
 
+- Workspace tiling preview in `Settings.qml` (`WorkspacePreview.qml`) built
+  from real Hyprland monitor/gap/border/rounding/layout metrics, configured
+  apps and live `hyprctl clients -j` windows, with workspace chips 1–10 and
+  live window chips; updated by a 2 s timer only while the panel is open.
+- Per-workspace layout buttons (`dwindle`/`floating`/`scrolling`) persisted to
+  `~/.local/state/omarchy/workspace-layouts/<id>.lua` like `Super + L`,
+  applied with `hyprctl eval` before saving and refreshing the Omarchy
+  workspaces/dock views best-effort.
+- Read-only `launch-setup --workspace-facts` JSON helper and
+  `launch-setup --set-workspace-layout WORKSPACE MODE` CLI helper with
+  validation, atomic writes and structured JSON errors.
+- `WorkspacePreview.qml` adapted from `yesheytenzin/auto-workspace` (MIT,
+  Copyright (c) 2026 tenzin); attribution added to the QML header, README,
+  LICENSE note and new `THIRD_PARTY_NOTICES.md` with the full MIT text.
+- Test block 46 covering workspace facts, layout persistence/no-op/apply
+  failure/argument and symlink-state guards, static QML checks, i18n parity
+  and attribution; `validate.yml`, `PKGBUILD` and README now include
+  `WorkspacePreview.qml` and the new CLI flags.
+
 ### Changed
 
 ### Fixed

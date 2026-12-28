@@ -17,7 +17,7 @@ package() {
   cd "${srcdir}/omarchy-workspace-launcher-${_commit}"
   local plugin_dir="${pkgdir}/usr/share/omarchy/shell/plugins/community/ltm.workspace-launcher"
   install -d "${plugin_dir}"/{bin,i18n,examples,lib}
-  install -m 644 manifest.json README.md LICENSE Service.qml ServiceLink.js BarWidget.qml Settings.qml Edge.qml preview.png "${plugin_dir}/"
+  install -m 644 manifest.json README.md LICENSE THIRD_PARTY_NOTICES.md Service.qml ServiceLink.js BarWidget.qml Settings.qml WorkspacePreview.qml Edge.qml preview.png "${plugin_dir}/"
   cp -a i18n/. "${plugin_dir}/i18n/"
   cp -a examples/. "${plugin_dir}/examples/"
   install -m 755 bin/* "${plugin_dir}/bin/"

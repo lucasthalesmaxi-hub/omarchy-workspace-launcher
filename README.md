@@ -19,9 +19,10 @@ A lightweight, native **Omarchy 4.5 / 4.6+** bar widget plugin that launches a c
 - **Native bar UI:** badge modes (`Count`/`Dot`/`Highlight`/`None`), urgent alerts, live tooltip, searchable keyboard popup, visual setup wizard, inline edit/remove/force-relaunch, drag-to-workspace, `Shift+scroll` workspace switching and optional right-edge `edgeGesture` (`Edge.qml`).
 - **Shared live service:** `Service.qml` (`kind: service`, `keepLoaded: true`) with Hyprland `.socket2.sock` events, debounced `--status` refreshes, sanitized in-memory state, IPC target `ltm.workspace-launcher`, daily reminders and per-monitor profile switching; widgets keep a local fallback when no service is available.
 - **Settings panel:** `Settings.qml` (`kind: panel`, summoned with `omarchy-shell shell summon ltm.workspace-launcher`) edits apps, profiles and root fields through the validated CLI, with focused-window capture, profile snapshots, template merge, app reorder, portable profile import/export and doctor repair.
+- **Workspace preview and layouts:** `WorkspacePreview.qml` draws a live per-workspace tiling preview from real Hyprland metrics (monitor area, gaps, borders, rounding, `mfact`, `column_width`, active layout, configured apps and live `hyprctl clients -j` windows) with per-workspace layout toggles (`dwindle`/`floating`/`scrolling`) persisted like `Super + L`; adapted from MIT-licensed `yesheytenzin/auto-workspace` (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 - **Declarative widget settings:** `barWidget.defaults` + `barWidget.schema` for 14 settings (`configPath`, `icon`, `tooltip`, `notify`, `launchGraceSeconds`, `keybind`, `defaultProfile`, `apps`, `badge`, `alertHighlight`, `reminder`, `reminderAfterHour`, `reminderRepeatMinutes`, `edgeGesture`), configurable with `omarchy bar set` or the Omarchy settings UI.
 - **Accessibility and i18n:** keyboard navigation, visible focus, `Accessible.role`/`name`/`description`, localized tooltips and `en` / `pt-BR` / `es` catalogs with parity checks.
-- **Tested and packaged:** 45 shell/Python test blocks, popup layout/i18n text-fit checks, privacy-safe live visual capture (private 0700 output, cropped popup-only screenshots), GitHub Actions CI (tests + Omarchy validators/`qmllint`), Arch/AUR `PKGBUILD` and `preview.png`.
+- **Tested and packaged:** 46 shell/Python test blocks, popup layout/i18n text-fit checks, privacy-safe live visual capture (private 0700 output, cropped popup-only screenshots), GitHub Actions CI (tests + Omarchy validators/`qmllint`), Arch/AUR `PKGBUILD` and `preview.png`.
 
 ## Install
 
@@ -260,6 +261,10 @@ omarchy-shell ltm.workspace-launcher toggle
 
 It edits profiles, apps (`--update-app`/`--remove-app`, reorder, 3-second focused-window capture, `matchTitle`), root settings (`--update-config`), snapshots the current windows into a profile (`--snapshot-profile`), merges templates, imports/exports portable profiles, reloads config, opens the popup wizard via the service, silences today's reminder, and shows each `--doctor --json` check with **Fix now** (`--doctor --fix`). `Esc` cancels edits or closes; all controls are keyboard reachable.
 
+The apps section starts with a **workspace preview** (`WorkspacePreview.qml`, adapted from MIT-licensed `yesheytenzin/auto-workspace`): pick workspace chips 1–10 on the right and the preview draws its real Hyprland tiling geometry (dwindle binary splits, master `mfact`, scrolling columns centered on the newest column at `scrolling:column_width`, floating cascades), using the focused monitor's logical area minus reserved bar edges plus real gaps, border size and rounding. Tiles show configured apps for that workspace, or live windows from `hyprctl clients -j` when the workspace has open windows (matched icons, live window chips and floating markers). The layout buttons set `dwindle`, `floating` or `scrolling` for the selected workspace through the same persisted mechanism as `Super + L` (`~/.local/state/omarchy/workspace-layouts/<id>.lua`, removed when set back to the default; applied with `hyprctl eval` before saving, then refreshes the Omarchy workspaces/dock views best-effort). The preview only polls while the settings panel is open (2 s interval, immediate refresh on open and after a layout change) and never reloads/restarts Hyprland.
+
+The underlying CLI helpers are read-only `"$LAUNCH" --workspace-facts` (JSON: monitor, options, workspace modes and sanitized clients) and `"$LAUNCH" --set-workspace-layout WORKSPACE MODE` (validates workspace `1–9999`, mode `dwindle`/`floating`/`scrolling`; no-op when already set; refuses a symlinked state directory; atomically replaces/removes the layout file; JSON result; exit `2` for invalid arguments and `1` when `hyprctl eval` or the state write fails).
+
 ### Daily setup reminders
 
 `reminder` (`Off`/`Once`/`Repeat`) runs from the service's one-minute timer after `reminderAfterHour`; it calls `"$LAUNCH" --reminder-check` and notifies via `notify-send` only when today's setup has not been launched and no configured app is open. State lives in `$XDG_STATE_HOME/omarchy-workspace-launcher/reminder.json` (or `~/.local/state/...`). Survive the day silently with:
@@ -316,6 +321,7 @@ omarchy plugin validate .
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" BarWidget.qml
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Service.qml
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Settings.qml
+qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" WorkspacePreview.qml
 qmllint -I "${OMARCHY_PATH:-/usr/share/omarchy}/shell" Edge.qml
 ./tests/test-scripts.sh
 python3 tests/test_ui.py
@@ -330,7 +336,7 @@ python3 tests/ui-capture.py
 python3 tests/ui-capture.py --out /path/to/private-dir
 ```
 
-`tests/test_ui.py` runs inside `tests/test-scripts.sh` (block 44) and is also safe to run on its own. It reads the popup layout constants from `BarWidget.qml` and the three locale files, models `Style.space()`/`Style.font` at font sizes 12–14 px and fails when a critical label (keyboard hint, title, status, buttons or common app names) would wrap or elide. `tests/ui-capture.py` renders the popup card inside an isolated Quickshell `FloatingWindow` fixture with a temporary fixture config (never invoking `grim` or capturing the user's desktop) and grabs the `BorderSurface` directly via QML `grabToImage` in `en`, `pt-BR` and `es`, verifying the logical width and identical card height across locales. Output files are written atomically with mode `0600` inside a private `0700` directory (new random directory by default); `--out` rejects symlinks, non-directories, directories owned by another user and group/world-accessible directories. `tests/test_ui_capture.py` (block 45) covers those guards without requiring a display, `quickshell` or Pillow.
+`tests/test_ui.py` runs inside `tests/test-scripts.sh` (block 44) and is also safe to run on its own. It reads the popup layout constants from `BarWidget.qml` and the three locale files, models `Style.space()`/`Style.font` at font sizes 12–14 px and fails when a critical label (keyboard hint, title, status, buttons or common app names) would wrap or elide. `tests/ui-capture.py` renders the popup card inside an isolated Quickshell `FloatingWindow` fixture with a temporary fixture config (never invoking `grim` or capturing the user's desktop) and grabs the `BorderSurface` directly via QML `grabToImage` in `en`, `pt-BR` and `es`, verifying the logical width and identical card height across locales. Output files are written atomically with mode `0600` inside a private `0700` directory (new random directory by default); `--out` rejects symlinks, non-directories, directories owned by another user and group/world-accessible directories. `tests/test_ui_capture.py` (block 45) covers those guards without requiring a display, `quickshell` or Pillow. Block 46 mocks `hyprctl` and `omarchy-shell` on `PATH` (never touching the real session) to cover `--workspace-facts`, workspace-layout apply/save/no-op/apply-failure/invalid-argument/state-directory guards, `WorkspacePreview.qml` static checks, i18n key/placeholder parity and attribution files.
 
 ### Continuous integration (GitHub Actions)
 
@@ -539,3 +545,5 @@ Changes, release notes and improvement progress are recorded in [CHANGELOG.md](C
 ## License
 
 MIT © 2026 Lucas Thales Maxi — see [LICENSE](LICENSE).
+
+`WorkspacePreview.qml` is adapted from [yesheytenzin/auto-workspace](https://github.com/yesheytenzin/auto-workspace), MIT License, Copyright (c) 2026 tenzin. The original license text is included in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and in the file header.

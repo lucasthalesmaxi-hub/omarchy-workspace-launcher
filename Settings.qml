@@ -89,6 +89,27 @@ Item {
   property string generalKeybind: ""
   property string generalDefaultProfile: ""
 
+  property var workspaceFacts: ({})
+  property string workspaceFactsJson: ""
+  property bool workspaceFactsLoaded: false
+  property string workspaceFactsError: ""
+  property int selectedWorkspace: 1
+  property bool workspaceFactsStarted: false
+  property int workspaceFactsExit: -1
+  property string workspaceFactsStdout: ""
+  property string workspaceFactsStderr: ""
+  property bool workspaceFactsStdoutDone: false
+  property bool workspaceFactsStderrDone: false
+  property bool workspaceFactsHandled: false
+  property bool workspaceLayoutSaving: false
+  property bool workspaceLayoutStarted: false
+  property int workspaceLayoutExit: -1
+  property string workspaceLayoutStdout: ""
+  property string workspaceLayoutStderr: ""
+  property bool workspaceLayoutStdoutDone: false
+  property bool workspaceLayoutStderrDone: false
+  property string workspaceLayoutError: ""
+
   property bool mutationSaving: false
   property string mutationMode: ""
   property int mutationIndex: 0
@@ -161,6 +182,219 @@ Item {
       })
     }
     return out
+  }
+  readonly property var workspaceInfo: {
+    var facts = root.workspaceFacts || {}
+    var map = facts.workspaces && typeof facts.workspaces === "object" ? facts.workspaces : {}
+    var info = map[String(root.selectedWorkspace)]
+    return info && typeof info === "object" ? info : ({})
+  }
+  readonly property string selectedWorkspaceLayout: {
+    var mode = String(root.workspaceInfo.mode || "")
+    if (["dwindle", "master", "scrolling", "floating"].indexOf(mode) !== -1) return mode
+    var fallback = root.workspaceFacts && typeof root.workspaceFacts.defaultMode === "string" ? root.workspaceFacts.defaultMode : ""
+    return ["dwindle", "master", "scrolling", "floating"].indexOf(fallback) !== -1 ? fallback : "dwindle"
+  }
+  readonly property var workspaceMetrics: {
+    var facts = root.workspaceFacts || {}
+    return {
+      gapsIn: typeof facts.gapsIn === "number" ? facts.gapsIn : 5,
+      gapsOut: typeof facts.gapsOut === "number" ? facts.gapsOut : 10,
+      borderSize: typeof facts.borderSize === "number" ? facts.borderSize : 2,
+      rounding: typeof facts.rounding === "number" ? facts.rounding : 0,
+      mfact: typeof facts.mfact === "number" ? facts.mfact : 0.55,
+      columnWidth: typeof facts.columnWidth === "number" ? facts.columnWidth : 0.49
+    }
+  }
+  readonly property var workspaceMonitor: {
+    var facts = root.workspaceFacts || {}
+    var monitor = facts.monitor && typeof facts.monitor === "object" ? facts.monitor : {}
+    return {
+      name: typeof monitor.name === "string" ? monitor.name : "",
+      width: typeof monitor.width === "number" ? monitor.width : 1920,
+      height: typeof monitor.height === "number" ? monitor.height : 1080,
+      scale: typeof monitor.scale === "number" ? monitor.scale : 1,
+      reserved: Array.isArray(monitor.reserved) ? monitor.reserved : [0, 0, 0, 0]
+    }
+  }
+  readonly property var selectedWorkspaceApps: {
+    var out = []
+    for (var i = 0; i < root.appRows.length; i++) {
+      var row = root.appRows[i]
+      if (root.workspaceNumber(row.workspace) !== root.selectedWorkspace) continue
+      out.push({
+        name: row.name,
+        icon: root.iconSource(row.icon),
+        winClass: row.winClass,
+        floating: row.floating === true
+      })
+    }
+    return out
+  }
+  readonly property var selectedWorkspaceWindows: {
+    var facts = root.workspaceFacts || {}
+    var clients = Array.isArray(facts.clients) ? facts.clients : []
+    var out = []
+    for (var i = 0; i < clients.length && out.length < 32; i++) {
+      var client = clients[i]
+      if (!client || typeof client !== "object") continue
+      if (Number(client.workspace) !== root.selectedWorkspace) continue
+      var title = typeof client.title === "string" ? client.title.trim() : ""
+      var winClass = typeof client.class === "string" ? client.class.trim() : ""
+      out.push({
+        name: title !== "" ? title : (winClass !== "" ? winClass : strings.t("settings.workspaceWindowFallback")),
+        icon: root.liveWindowIcon(client),
+        winClass: winClass,
+        floating: client.floating === true
+      })
+    }
+    return out
+  }
+
+  function workspaceNumber(value) {
+    var raw = String(value === undefined || value === null ? "" : value).trim()
+    var match = raw.match(/^(\d+)(?:\s|$)/)
+    if (!match) return 0
+    var number = Number(match[1])
+    return isFinite(number) && number > 0 ? number : 0
+  }
+
+  function workspaceModeLabel(mode) {
+    var key = String(mode || "")
+    if (key === "dwindle") return strings.t("settings.workspaceLayoutDwindle")
+    if (key === "floating") return strings.t("settings.workspaceLayoutFloating")
+    if (key === "scrolling") return strings.t("settings.workspaceLayoutScrolling")
+    if (key === "master") return strings.t("settings.workspaceLayoutMaster")
+    return key
+  }
+
+  function liveWindowIcon(client) {
+    var classes = []
+    var rawClass = typeof client.class === "string" ? client.class.trim() : ""
+    var rawInitial = typeof client.initialClass === "string" ? client.initialClass.trim() : ""
+    if (rawClass !== "") classes.push(rawClass.toLowerCase())
+    if (rawInitial !== "" && classes.indexOf(rawInitial.toLowerCase()) === -1) classes.push(rawInitial.toLowerCase())
+    for (var i = 0; i < root.appRows.length; i++) {
+      var row = root.appRows[i]
+      var rowClass = String(row.winClass || "").trim().toLowerCase()
+      if (rowClass !== "" && classes.indexOf(rowClass) !== -1) return root.iconSource(row.icon)
+    }
+    if (rawClass !== "") {
+      var byClass = root.iconSource(rawClass)
+      if (byClass !== "") return byClass
+    }
+    return root.iconSource("application-x-executable")
+  }
+
+  function resetWorkspaceFactsState() {
+    root.workspaceFactsStarted = false
+    root.workspaceFactsExit = -1
+    root.workspaceFactsStdout = ""
+    root.workspaceFactsStderr = ""
+    root.workspaceFactsStdoutDone = false
+    root.workspaceFactsStderrDone = false
+    root.workspaceFactsHandled = false
+  }
+
+  function refreshWorkspaceFacts() {
+    if (workspaceFactsProcess.running) return
+    root.resetWorkspaceFactsState()
+    workspaceFactsProcess.command = [root.launcherScript, "--workspace-facts"]
+    workspaceFactsProcess.running = true
+    workspaceFactsWatchdog.restart()
+  }
+
+  function finishWorkspaceFacts() {
+    if (root.workspaceFactsHandled) return
+    if (root.workspaceFactsExit < 0 || !root.workspaceFactsStdoutDone || !root.workspaceFactsStderrDone) return
+    var code = root.workspaceFactsExit
+    var stdout = root.workspaceFactsStdout
+    var stderr = root.workspaceFactsStderr
+    root.workspaceFactsHandled = true
+    workspaceFactsWatchdog.stop()
+    if (code !== 0) {
+      var detail = strings.t("settings.workspaceFactsError")
+      var trimmed = String(stderr || "").replace(/\s+/g, " ").trim()
+      root.workspaceFactsError = detail + (trimmed !== "" ? ": " + trimmed.slice(0, 120) : "")
+      return
+    }
+    try {
+      var data = JSON.parse(stdout)
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("invalid facts")
+      var firstLoad = !root.workspaceFactsLoaded
+      if (firstLoad || stdout !== root.workspaceFactsJson) {
+        root.workspaceFactsJson = stdout
+        root.workspaceFacts = data
+      }
+      root.workspaceFactsLoaded = true
+      root.workspaceFactsError = ""
+      if (firstLoad) {
+        var active = Number(data.activeWorkspace)
+        if (root.selectedWorkspace === 1 && isFinite(active) && active >= 1 && active <= 10) {
+          root.selectedWorkspace = Math.round(active)
+        }
+      }
+    } catch (e) {
+      root.workspaceFactsError = strings.t("settings.workspaceFactsError")
+    }
+  }
+
+  function resetWorkspaceLayoutState() {
+    root.workspaceLayoutStarted = false
+    root.workspaceLayoutExit = -1
+    root.workspaceLayoutStdout = ""
+    root.workspaceLayoutStderr = ""
+    root.workspaceLayoutStdoutDone = false
+    root.workspaceLayoutStderrDone = false
+  }
+
+  function setWorkspaceLayout(mode) {
+    var targetMode = String(mode || "")
+    if (["dwindle", "floating", "scrolling"].indexOf(targetMode) === -1) return
+    if (root.workspaceLayoutSaving || workspaceLayoutProcess.running) return
+    root.resetWorkspaceLayoutState()
+    root.workspaceLayoutSaving = true
+    root.workspaceLayoutError = ""
+    workspaceLayoutProcess.command = [
+      root.launcherScript,
+      "--set-workspace-layout",
+      String(root.selectedWorkspace),
+      targetMode
+    ]
+    workspaceLayoutProcess.running = true
+    workspaceLayoutWatchdog.restart()
+  }
+
+  function finishWorkspaceLayout() {
+    if (root.workspaceLayoutExit < 0 || !root.workspaceLayoutStdoutDone || !root.workspaceLayoutStderrDone) return
+    var code = root.workspaceLayoutExit
+    var stdout = root.workspaceLayoutStdout
+    var stderr = root.workspaceLayoutStderr
+    root.resetWorkspaceLayoutState()
+    root.workspaceLayoutSaving = false
+    workspaceLayoutWatchdog.stop()
+    var data = null
+    try { data = JSON.parse(stdout) } catch (e) { data = null }
+    if (code !== 0) {
+      var detail = String(stderr || "").replace(/\s+/g, " ").trim()
+      if (detail === "" && data && typeof data.error === "string") detail = data.error
+      root.workspaceLayoutError = strings.t("settings.workspaceLayoutError")
+        + (detail !== "" ? ": " + detail.slice(0, 120) : "")
+      return
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      root.workspaceLayoutError = strings.t("settings.workspaceLayoutError")
+      return
+    }
+    var workspaceId = Number(data.workspace) || root.selectedWorkspace
+    var workspaceText = Commons.I18n.formatNumber(workspaceId)
+    var modeText = root.workspaceModeLabel(String(data.mode || ""))
+    root.workspaceLayoutError = ""
+    root.notice = data.changed === true
+      ? strings.t("settings.workspaceLayoutSet").arg(workspaceText).arg(modeText)
+      : strings.t("settings.workspaceLayoutUnchanged").arg(workspaceText).arg(modeText)
+    noticeTimer.restart()
+    root.refreshWorkspaceFacts()
   }
 
   function expandPath(value) {
@@ -292,6 +526,8 @@ Item {
     root.editMove = app.move
     root.editFullscreen = app.fullscreen
     root.mutationError = ""
+    var workspace = root.workspaceNumber(app.workspace)
+    if (workspace >= 1 && workspace <= 10) root.selectedWorkspace = workspace
   }
 
   function closeEditApp() {
@@ -587,6 +823,8 @@ Item {
     root.opened = true
     root.notice = ""
     root.mutationError = ""
+    root.workspaceFactsError = ""
+    root.workspaceLayoutError = ""
     root.closeEditApp()
     root.cancelRemoveApp()
     if (payload && typeof payload.profile === "string" && payload.profile.trim() !== "") {
@@ -594,6 +832,7 @@ Item {
     }
     configFile.reload()
     if (root.service && typeof root.service.refresh === "function") root.service.refresh()
+    root.refreshWorkspaceFacts()
     Qt.callLater(function() {
       if (root.opened) keyCatcher.forceActiveFocus()
     })
@@ -603,6 +842,7 @@ Item {
     root.opened = false
     root.notice = ""
     root.mutationError = ""
+    root.workspaceLayoutError = ""
     root.closeEditApp()
     root.cancelRemoveApp()
   }
@@ -723,6 +963,104 @@ Item {
     interval: 5000
     repeat: false
     onTriggered: root.notice = ""
+  }
+
+  Timer {
+    id: workspaceFactsTimer
+    interval: 2000
+    repeat: true
+    running: root.opened
+    triggeredOnStart: true
+    onTriggered: root.refreshWorkspaceFacts()
+  }
+
+  Timer {
+    id: workspaceFactsWatchdog
+    interval: 12000
+    repeat: false
+    onTriggered: {
+      if (workspaceFactsProcess.running) workspaceFactsProcess.running = false
+    }
+  }
+
+  Process {
+    id: workspaceFactsProcess
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.workspaceFactsStdout = text
+        root.workspaceFactsStdoutDone = true
+        root.finishWorkspaceFacts()
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.workspaceFactsStderr = text
+        root.workspaceFactsStderrDone = true
+        root.finishWorkspaceFacts()
+      }
+    }
+    onStarted: root.workspaceFactsStarted = true
+    onExited: function(code) {
+      root.workspaceFactsExit = code
+      root.finishWorkspaceFacts()
+    }
+    onRunningChanged: {
+      if (!running && !root.workspaceFactsStarted && root.workspaceFactsExit === -1 && !root.workspaceFactsHandled) {
+        root.workspaceFactsExit = 1
+        root.workspaceFactsStdoutDone = true
+        root.workspaceFactsStderrDone = true
+        root.finishWorkspaceFacts()
+      }
+    }
+  }
+
+  Timer {
+    id: workspaceLayoutWatchdog
+    interval: 8000
+    repeat: false
+    onTriggered: {
+      if (workspaceLayoutProcess.running) workspaceLayoutProcess.running = false
+      if (root.workspaceLayoutSaving) {
+        root.resetWorkspaceLayoutState()
+        root.workspaceLayoutSaving = false
+        root.workspaceLayoutError = strings.t("settings.workspaceLayoutError")
+      }
+    }
+  }
+
+  Process {
+    id: workspaceLayoutProcess
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.workspaceLayoutStdout = text
+        root.workspaceLayoutStdoutDone = true
+        root.finishWorkspaceLayout()
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.workspaceLayoutStderr = text
+        root.workspaceLayoutStderrDone = true
+        root.finishWorkspaceLayout()
+      }
+    }
+    onStarted: root.workspaceLayoutStarted = true
+    onExited: function(code) {
+      root.workspaceLayoutExit = code
+      root.finishWorkspaceLayout()
+    }
+    onRunningChanged: {
+      if (!running && root.workspaceLayoutSaving && !root.workspaceLayoutStarted && root.workspaceLayoutExit === -1) {
+        root.workspaceLayoutExit = 1
+        root.workspaceLayoutStdoutDone = true
+        root.workspaceLayoutStderrDone = true
+        root.finishWorkspaceLayout()
+      }
+    }
   }
 
   OverlayWindow {
@@ -953,6 +1291,305 @@ Item {
                         }
                       }
                     }
+                  }
+                }
+
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: strings.t("settings.workspacePreview")
+                    color: Commons.Color.popups.text
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
+
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(10)
+
+                    Item {
+                      id: previewSlot
+                      Layout.fillWidth: true
+                      Layout.minimumWidth: Style.space(220)
+                      Layout.alignment: Qt.AlignTop
+                      Layout.preferredHeight: Math.max(Style.space(120), Math.round(width * preview.screenAspect))
+
+                      WorkspacePreview {
+                        id: preview
+                        anchors.fill: parent
+                        workspace: root.selectedWorkspace
+                        layoutMode: root.selectedWorkspaceLayout
+                        metrics: root.workspaceMetrics
+                        monitorInfo: root.workspaceMonitor
+                        configuredApps: root.selectedWorkspaceApps
+                        liveWindows: root.selectedWorkspaceWindows
+                      }
+                    }
+
+                    ColumnLayout {
+                      Layout.preferredWidth: Style.space(228)
+                      Layout.alignment: Qt.AlignTop
+                      spacing: Style.space(5)
+
+                      Text {
+                        textFormat: Text.PlainText
+                        text: strings.t("settings.workspaceSelectorLabel")
+                        color: Commons.Color.popups.text
+                        opacity: 0.65
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
+
+                      Flow {
+                        Layout.fillWidth: true
+                        spacing: Style.space(4)
+
+                        Repeater {
+                          model: 10
+
+                          Rectangle {
+                            id: workspaceChip
+                            required property int index
+                            readonly property int ws: index + 1
+                            readonly property bool active: workspaceChip.ws === root.selectedWorkspace
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: strings.t("settings.workspaceSelect").arg(Commons.I18n.formatNumber(workspaceChip.ws))
+                            Accessible.description: Accessible.name
+                            border.width: activeFocus ? Math.max(1, Style.space(1)) : 0
+                            border.color: Commons.Color.accent
+                            Keys.onPressed: function(event) {
+                              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                                root.selectedWorkspace = workspaceChip.ws
+                                event.accepted = true
+                              }
+                            }
+                            width: workspaceChipText.implicitWidth + Style.space(14)
+                            height: Style.space(24)
+                            radius: Style.space(5)
+                            color: workspaceChip.active
+                              ? Commons.Color.accent
+                              : (workspaceChipArea.containsMouse
+                                ? Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
+                                : "transparent")
+
+                            Text {
+                              id: workspaceChipText
+                              anchors.centerIn: parent
+                              textFormat: Text.PlainText
+                              text: Commons.I18n.formatNumber(workspaceChip.ws)
+                              color: workspaceChip.active ? Commons.Color.background : Commons.Color.popups.text
+                              font.family: Style.font.family
+                              font.pixelSize: Style.font.bodySmall
+                              font.bold: workspaceChip.active
+                            }
+
+                            MouseArea {
+                              id: workspaceChipArea
+                              anchors.fill: parent
+                              hoverEnabled: true
+                              cursorShape: Qt.PointingHandCursor
+                              onPressed: workspaceChip.forceActiveFocus()
+                              onClicked: root.selectedWorkspace = workspaceChip.ws
+                            }
+
+                            PanelToolTip {
+                              visible: workspaceChipArea.containsMouse
+                              text: strings.t("settings.workspaceSelect").arg(Commons.I18n.formatNumber(workspaceChip.ws))
+                            }
+                          }
+                        }
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        text: strings.t("settings.workspaceModeInfo")
+                          .arg(Commons.I18n.formatNumber(root.selectedWorkspace))
+                          .arg(root.workspaceModeLabel(root.selectedWorkspaceLayout))
+                        color: Commons.Color.popups.text
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: true
+                      }
+
+                      Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.PlainText
+                        text: strings.t("settings.workspaceCounts")
+                          .arg(Commons.I18n.formatNumber(root.selectedWorkspaceApps.length))
+                          .arg(Commons.I18n.formatNumber(root.selectedWorkspaceWindows.length))
+                        color: Commons.Color.popups.text
+                        opacity: 0.62
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+
+                      Flow {
+                        Layout.fillWidth: true
+                        spacing: Style.space(4)
+
+                        Repeater {
+                          model: [
+                            { mode: "dwindle", labelKey: "settings.workspaceLayoutDwindle" },
+                            { mode: "floating", labelKey: "settings.workspaceLayoutFloating" },
+                            { mode: "scrolling", labelKey: "settings.workspaceLayoutScrolling" }
+                          ]
+
+                          Button {
+                            id: layoutButton
+                            required property var modelData
+                            readonly property bool activeMode: root.selectedWorkspaceLayout === modelData.mode
+                            readonly property string layoutLabel: strings.t(layoutButton.modelData.labelKey)
+                            text: layoutButton.layoutLabel + (layoutButton.activeMode ? " ✓" : "")
+                            Accessible.role: Accessible.Button
+                            Accessible.name: strings.t("settings.workspaceSetLayout")
+                              .arg(layoutButton.layoutLabel)
+                              .arg(Commons.I18n.formatNumber(root.selectedWorkspace))
+                            Accessible.description: Accessible.name
+                            tooltipText: Accessible.name
+                            enabled: !root.workspaceLayoutSaving
+                              && root.workspaceFactsLoaded
+                              && (!root.workspaceFacts || root.workspaceFacts.available !== false)
+                            selected: layoutButton.activeMode
+                            focusable: true
+                            foreground: layoutButton.activeMode ? Commons.Color.accent : Commons.Color.popups.text
+                            accent: Commons.Color.accent
+                            fontSize: Style.font.caption
+                            onClicked: root.setWorkspaceLayout(layoutButton.modelData.mode)
+                          }
+                        }
+                      }
+
+                      Text {
+                        visible: root.selectedWorkspaceWindows.length > 0
+                        textFormat: Text.PlainText
+                        text: strings.t("settings.workspaceLiveWindows")
+                        color: Commons.Color.popups.text
+                        opacity: 0.65
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
+
+                      Flow {
+                        visible: root.selectedWorkspaceWindows.length > 0
+                        Layout.fillWidth: true
+                        spacing: Style.space(4)
+
+                        Repeater {
+                          model: root.selectedWorkspaceWindows
+
+                          Rectangle {
+                            id: liveWindowChip
+                            required property var modelData
+                            width: Math.min(Style.space(220), liveWindowRow.implicitWidth + Style.space(12))
+                            height: Style.space(22)
+                            radius: Style.space(4)
+                            color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+                            border.width: 1
+                            border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.35)
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: liveWindowChip.modelData.name
+                            Accessible.description: liveWindowChip.modelData.floating
+                              ? strings.t("settings.workspaceTileFloating")
+                              : strings.t("settings.workspaceLiveWindow")
+
+                            RowLayout {
+                              id: liveWindowRow
+                              anchors.centerIn: parent
+                              spacing: Style.space(4)
+
+                              Image {
+                                source: String(liveWindowChip.modelData.icon || "")
+                                visible: source !== "" && status !== Image.Error
+                                Layout.preferredWidth: Style.space(12)
+                                Layout.preferredHeight: Style.space(12)
+                                sourceSize.width: Style.space(24)
+                                sourceSize.height: Style.space(24)
+                                fillMode: Image.PreserveAspectFit
+                                asynchronous: true
+                                cache: true
+                              }
+
+                              Text {
+                                Layout.maximumWidth: Style.space(150)
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                                text: liveWindowChip.modelData.name
+                                color: Commons.Color.popups.text
+                                font.family: Style.font.family
+                                font.pixelSize: Style.font.caption
+                              }
+                            }
+                          }
+                        }
+                      }
+
+                      Text {
+                        visible: root.workspaceLayoutSaving
+                        textFormat: Text.PlainText
+                        text: strings.t("popup.saving")
+                        color: Commons.Color.popups.text
+                        opacity: 0.7
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+
+                      Text {
+                        visible: root.workspaceLayoutError !== ""
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: root.workspaceLayoutError
+                        color: Commons.Color.urgent
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+
+                      Text {
+                        visible: root.workspaceFactsError !== ""
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: root.workspaceFactsError
+                        color: Commons.Color.urgent
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+
+                      Text {
+                        visible: root.workspaceFactsLoaded && root.workspaceFacts
+                          && root.workspaceFacts.available === false
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                        text: strings.t("settings.workspaceUnavailable")
+                        color: Commons.Color.popups.text
+                        opacity: 0.65
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
+                  }
+
+                  Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: strings.t("settings.workspaceLayoutHint")
+                    color: Commons.Color.popups.text
+                    opacity: 0.58
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption
                   }
                 }
 

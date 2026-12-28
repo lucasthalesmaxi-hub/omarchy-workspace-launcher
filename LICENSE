@@ -19,3 +19,8 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Third-party attribution: `WorkspacePreview.qml` is adapted from
+yesheytenzin/auto-workspace (https://github.com/yesheytenzin/auto-workspace),
+licensed under the MIT License, Copyright (c) 2026 tenzin. See
+THIRD_PARTY_NOTICES.md for the full third-party license text.

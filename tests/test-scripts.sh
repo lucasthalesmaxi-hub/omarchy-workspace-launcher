@@ -2871,4 +2871,375 @@ python3 "$ROOT/tests/test_ui.py"
 echo "45) Test live UI capture privacy guards"
 python3 "$ROOT/tests/test_ui_capture.py"
 
+echo "46) Test workspace preview facts, layout toggle and attribution"
+WS_MOCK="$TMP/ws-mockbin"
+WS_STATE="$TMP/ws-state"
+WS_LAYOUTS="$WS_STATE/omarchy/workspace-layouts"
+mkdir -p "$WS_MOCK" "$WS_STATE"
+export WS_HYPR_LOG="$TMP/ws-hypr.log"
+export WS_EVAL_LOG="$TMP/ws-eval.log"
+export WS_SHELL_LOG="$TMP/ws-shell.log"
+: >"$WS_HYPR_LOG"
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+cat >"$WS_MOCK/hyprctl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$WS_HYPR_LOG"
+if [ "${WS_GARBAGE:-0}" = "1" ]; then
+  printf 'not json\n'
+  exit 0
+fi
+if [ "$1" = "eval" ]; then
+  printf '%s\n' "${2:-}" >>"$WS_EVAL_LOG"
+  if [ "${WS_EVAL_FAIL:-0}" = "1" ]; then
+    printf 'mock eval failure\n' >&2
+    exit 1
+  fi
+  printf 'ok\n'
+  exit 0
+fi
+emit_option() {
+  case "$1" in
+    general:layout) printf '{"option":"general:layout","str":"%s","set":true}\n' "${WS_OPT_LAYOUT:-dwindle}" ;;
+    general:gaps_in) printf '{"option":"general:gaps_in","css":"%s","set":true}\n' "${WS_OPT_GAPS_IN:-5 5 5 5}" ;;
+    general:gaps_out) printf '{"option":"general:gaps_out","css":"%s","set":true}\n' "${WS_OPT_GAPS_OUT:-10 10 10 10}" ;;
+    general:border_size) printf '{"option":"general:border_size","int":%s,"set":true}\n' "${WS_OPT_BORDER:-2}" ;;
+    decoration:rounding) printf '{"option":"decoration:rounding","int":%s,"set":true}\n' "${WS_OPT_ROUNDING:-0}" ;;
+    master:mfact) printf '{"option":"master:mfact","float":%s,"set":true}\n' "${WS_OPT_MFACT:-0.55}" ;;
+    scrolling:column_width) printf '{"option":"scrolling:column_width","float":%s,"set":true}\n' "${WS_OPT_COLW:-0.49}" ;;
+    *) printf '{"option":"%s","str":"","set":false}\n' "$1" ;;
+  esac
+}
+case "$*" in
+  "monitors -j") printf '%s\n' "$WS_MONITORS_JSON" ;;
+  "workspaces -j") printf '%s\n' "$WS_WORKSPACES_JSON" ;;
+  "activeworkspace -j") printf '%s\n' "$WS_ACTIVE_JSON" ;;
+  "clients -j") printf '%s\n' "$WS_CLIENTS_JSON" ;;
+  "-j --batch "*)
+    for opt in general:layout scrolling:column_width general:gaps_in general:gaps_out general:border_size decoration:rounding master:mfact; do
+      emit_option "$opt"
+    done
+    ;;
+  "getoption "*)
+    emit_option "$2"
+    ;;
+  *) printf '[]\n' ;;
+esac
+EOF
+cat >"$WS_MOCK/omarchy-shell" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$WS_SHELL_LOG"
+exit 0
+EOF
+chmod +x "$WS_MOCK/hyprctl" "$WS_MOCK/omarchy-shell"
+export PATH="$WS_MOCK:$PATH"
+export XDG_STATE_HOME="$WS_STATE"
+export WS_MONITORS_JSON='[{"name":"DP-1","width":2560,"height":1440,"scale":2.0,"reserved":[30,0,40,0],"focused":false},{"name":"eDP-1","width":1920,"height":1080,"scale":1.25,"reserved":[0,28,0,0],"focused":true}]'
+export WS_WORKSPACES_JSON='[{"id":1,"tiledLayout":"dwindle","windows":2,"monitor":"eDP-1"},{"id":2,"tiledLayout":"dwindle","windows":1,"monitor":"eDP-1"},{"id":12,"tiledLayout":"scrolling","windows":0,"monitor":"eDP-1"},{"id":-99,"tiledLayout":"dwindle","windows":1,"monitor":""},{"id":true,"tiledLayout":"dwindle","windows":1,"monitor":""}]'
+export WS_ACTIVE_JSON='{"id":2,"name":"2"}'
+export WS_CLIENTS_JSON='[
+  {"address":"0xaaa1","class":"kitty","initialClass":"kitty","title":"Terminal\nOne","workspace":{"id":1,"name":"1"},"floating":false,"fullscreen":0,"monitor":0,"mapped":true,"hidden":false},
+  {"address":"0xaaa2","class":"firefox","initialClass":"Firefox","title":"<b>Docs</b>","workspace":{"id":1,"name":"1"},"floating":false,"fullscreen":0,"monitor":0,"mapped":false,"hidden":false},
+  {"address":"0xaaa3","class":"pavucontrol","initialClass":"pavucontrol","title":"Volume","workspace":{"id":2,"name":"2"},"floating":true,"fullscreen":2,"monitor":0,"mapped":true,"hidden":false},
+  {"address":"0xaaa4","class":"code","initialClass":"code","title":"main.py","workspace":{"id":12,"name":"12"},"floating":false,"fullscreen":0,"monitor":0,"mapped":true,"hidden":false},
+  {"address":"0xaaa5","class":"special","initialClass":"special","title":"Special","workspace":{"id":-99,"name":"special:scratch"},"floating":false,"fullscreen":0,"monitor":0,"mapped":true,"hidden":false},
+  {"address":"not-an-address","class":"badaddr","initialClass":"badaddr","title":"Bad Address","workspace":{"id":1,"name":"1"},"floating":false},
+  "garbage-entry",
+  {"class":42,"title":123,"workspace":"oops","floating":"yes","fullscreen":99,"monitor":999},
+  {"address":"0xAAA8","class":"Zed","initialClass":"zed","title":"Editor","workspace":{"id":1,"name":"1"},"floating":false,"fullscreen":0,"monitor":0,"mapped":true,"hidden":false}
+]'
+export WS_OPT_LAYOUT=dwindle
+export WS_OPT_GAPS_IN='7 5 5 5'
+export WS_OPT_GAPS_OUT='12 12 12 12'
+export WS_OPT_BORDER=3
+export WS_OPT_ROUNDING=8
+export WS_OPT_MFACT=0.62
+export WS_OPT_COLW=0.55
+
+WS_FACTS="$("$LAUNCH" --workspace-facts)"
+jq -e '
+  .available == true
+  and .layout == "dwindle"
+  and .defaultMode == "dwindle"
+  and .gapsIn == 7 and .gapsOut == 12 and .borderSize == 3 and .rounding == 8
+  and .mfact == 0.62 and .columnWidth == 0.55
+  and .activeWorkspace == 2
+  and .monitor == {"name":"eDP-1","width":1920,"height":1080,"scale":1.25,"reserved":[0,28,0,0],"focused":true}
+  and (.workspaces | keys | length) == 11
+  and (.workspaces | has("12") and has("3") and (has("-99") | not))
+  and .workspaces["1"] == {"mode":"dwindle","saved":"","layout":"dwindle","windows":2,"exists":true,"monitor":"eDP-1"}
+  and .workspaces["12"].exists == true
+  and .workspaces["12"].windows == 0
+  and .workspaces["3"].exists == false
+  and (.clients | length) == 8
+  and ([.clients[] | select(.address == "0xaaa1")][0] | .class == "kitty" and .initialClass == "kitty" and .title == "Terminal One" and .workspace == 1 and .workspaceName == "1" and .floating == false and .mapped == true)
+  and ([.clients[] | select(.address == "0xaaa2")][0] | .title == "<b>Docs</b>" and .initialClass == "Firefox" and .mapped == false)
+  and ([.clients[] | select(.address == "0xaaa3")][0] | .workspace == 2 and .floating == true and .fullscreen == 2)
+  and ([.clients[] | select(.address == "0xaaa4")][0] | .workspace == 12 and .workspaceName == "12")
+  and ([.clients[] | select(.address == "0xaaa5")][0] | .workspace == -1 and .workspaceName == "special:scratch")
+  and ([.clients[] | select(.class == "badaddr")][0] | .address == "")
+  and ([.clients[] | select(.class == "" and .title == "")][0] | .address == "" and .workspace == -1 and .fullscreen == 3 and .monitor == 99 and .floating == false and .mapped == true)
+' <<<"$WS_FACTS" >/dev/null
+grep -Fq -- '-j --batch' "$WS_HYPR_LOG"
+grep -Fq 'monitors -j' "$WS_HYPR_LOG"
+grep -Fq 'workspaces -j' "$WS_HYPR_LOG"
+grep -Fq 'activeworkspace -j' "$WS_HYPR_LOG"
+grep -Fq 'clients -j' "$WS_HYPR_LOG"
+test ! -e "$WS_STATE/omarchy-workspace-launcher"
+
+mkdir -p "$WS_LAYOUTS"
+printf 'return { default = "floating" }\n' >"$WS_LAYOUTS/default.lua"
+printf 'o.workspace_mode({ workspace = "1", mode = "scrolling" })\n' >"$WS_LAYOUTS/1.lua"
+printf 'return { tiled = "dwindle" }\n' >"$WS_LAYOUTS/2.lua"
+WS_FACTS_SAVED="$("$LAUNCH" --workspace-facts)"
+jq -e '
+  .defaultMode == "floating"
+  and .workspaces["1"].mode == "scrolling" and .workspaces["1"].saved == "scrolling"
+  and .workspaces["2"].mode == "floating" and .workspaces["2"].saved == ""
+  and .workspaces["12"].mode == "floating"
+  and .workspaces["3"].mode == "floating"
+' <<<"$WS_FACTS_SAVED" >/dev/null
+rm "$WS_LAYOUTS/default.lua"
+WS_FACTS_LEGACY="$("$LAUNCH" --workspace-facts)"
+jq -e '
+  .defaultMode == "dwindle"
+  and .workspaces["1"].mode == "scrolling" and .workspaces["1"].saved == "scrolling"
+  and .workspaces["2"].mode == "dwindle" and .workspaces["2"].saved == ""
+  and .workspaces["12"].mode == "scrolling"
+  and .workspaces["3"].mode == "dwindle"
+' <<<"$WS_FACTS_LEGACY" >/dev/null
+
+rm -rf "$WS_STATE/omarchy"
+WS_CLAMP_FACTS="$(WS_OPT_LAYOUT='../evil' WS_OPT_GAPS_IN='-4 5' WS_OPT_GAPS_OUT='abc 1' WS_OPT_BORDER=null WS_OPT_ROUNDING=999 WS_OPT_MFACT=5 WS_OPT_COLW=0.01 WS_ACTIVE_JSON='{"id":-5}' WS_MONITORS_JSON='[{"name":"DP-1","width":"bad","height":100,"scale":0,"reserved":[99999,-5,"x",7],"focused":false}]' WS_WORKSPACES_JSON='[]' WS_CLIENTS_JSON='[]' "$LAUNCH" --workspace-facts)"
+jq -e '
+  .available == true
+  and .layout == "dwindle" and .defaultMode == "dwindle"
+  and .gapsIn == 0 and .gapsOut == 10 and .borderSize == 2 and .rounding == 64
+  and .mfact == 0.9 and .columnWidth == 0.1
+  and .activeWorkspace == 0
+  and .monitor == {"name":"DP-1","width":1920,"height":200,"scale":0.25,"reserved":[4096,0,0,7],"focused":false}
+  and (.workspaces | keys | length) == 10
+  and .clients == []
+' <<<"$WS_CLAMP_FACTS" >/dev/null
+WS_GARBAGE_FACTS="$(WS_GARBAGE=1 "$LAUNCH" --workspace-facts)"
+jq -e '
+  .available == false and .layout == "dwindle" and .defaultMode == "dwindle"
+  and .gapsIn == 5 and .gapsOut == 10 and .borderSize == 2 and .rounding == 0
+  and .mfact == 0.55 and .columnWidth == 0.49 and .activeWorkspace == 0
+  and .monitor == {"name":"","width":1920,"height":1080,"scale":1,"reserved":[0,0,0,0],"focused":false}
+  and (.workspaces | keys | length) == 10 and .workspaces["1"].mode == "dwindle"
+  and .clients == []
+' <<<"$WS_GARBAGE_FACTS" >/dev/null
+LONG_TITLE="$(printf 'x%.0s' $(seq 1 230))"
+WS_LONG_FACTS="$(jq -cn --arg long "$LONG_TITLE" '[{"address":"0xbbb1","class":"long.app","title":$long,"workspace":{"id":1}},{"class":"missing","workspace":{"id":3},"monitor":-7,"fullscreen":-3,"floating":true}]' | { read -r LONG_CLIENTS; WS_CLIENTS_JSON="$LONG_CLIENTS" "$LAUNCH" --workspace-facts; })"
+jq -e --arg long "$(printf 'x%.0s' $(seq 1 200))" '
+  (.clients | length) == 2
+  and .clients[0].title == $long and (.clients[0].title | length) == 200
+  and .clients[1].class == "missing" and .clients[1].workspace == 3
+  and .clients[1].monitor == -1 and .clients[1].fullscreen == 0 and .clients[1].floating == true
+' <<<"$WS_LONG_FACTS" >/dev/null
+
+rm -rf "$WS_STATE/omarchy"
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+WS_SET_OUT="$("$LAUNCH" --set-workspace-layout 3 floating)"
+jq -e '.workspace == 3 and .mode == "floating" and .changed == true and .saved == true and .defaultMode == "dwindle"' <<<"$WS_SET_OUT" >/dev/null
+test -f "$WS_LAYOUTS/3.lua"
+test "$(cat "$WS_LAYOUTS/3.lua")" = 'o.workspace_mode({ workspace = "3", mode = "floating" })'
+test "$(stat -c '%a' "$WS_LAYOUTS/3.lua")" = '644'
+test "$(cat "$WS_EVAL_LOG")" = 'o.workspace_mode({ workspace = "3", mode = "floating" })'
+grep -Fq -- '-q omarchy.workspaces refresh' "$WS_SHELL_LOG"
+grep -Fq -- '-q omarchy.dock refresh' "$WS_SHELL_LOG"
+test "$(wc -l <"$WS_SHELL_LOG")" -eq 2
+WS_SET_FACTS="$("$LAUNCH" --workspace-facts)"
+jq -e '.workspaces["3"].mode == "floating" and .workspaces["3"].saved == "floating"' <<<"$WS_SET_FACTS" >/dev/null
+test ! -e "$WS_STATE/omarchy-workspace-launcher"
+
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+WS_NOOP_OUT="$("$LAUNCH" --set-workspace-layout 3 floating)"
+jq -e '.workspace == 3 and .mode == "floating" and .changed == false and .saved == true and .defaultMode == "dwindle"' <<<"$WS_NOOP_OUT" >/dev/null
+test ! -s "$WS_EVAL_LOG"
+test ! -s "$WS_SHELL_LOG"
+
+printf 'KEEP\n' >"$TMP/ws-link-target.lua"
+rm "$WS_LAYOUTS/3.lua"
+ln -s "$TMP/ws-link-target.lua" "$WS_LAYOUTS/3.lua"
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+WS_SYMLINK_OUT="$("$LAUNCH" --set-workspace-layout 3 scrolling)"
+jq -e '.changed == true and .saved == true and .mode == "scrolling"' <<<"$WS_SYMLINK_OUT" >/dev/null
+test ! -L "$WS_LAYOUTS/3.lua"
+test "$(cat "$WS_LAYOUTS/3.lua")" = 'o.workspace_mode({ workspace = "3", mode = "scrolling" })'
+test "$(cat "$TMP/ws-link-target.lua")" = 'KEEP'
+grep -Fq -- '-q omarchy.workspaces refresh' "$WS_SHELL_LOG"
+
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+WS_DEFAULT_OUT="$("$LAUNCH" --set-workspace-layout 3 dwindle)"
+jq -e '.workspace == 3 and .mode == "dwindle" and .changed == true and .saved == false and .defaultMode == "dwindle"' <<<"$WS_DEFAULT_OUT" >/dev/null
+test ! -e "$WS_LAYOUTS/3.lua"
+grep -Fq 'o.workspace_mode({ workspace = "3", mode = "dwindle" })' "$WS_EVAL_LOG"
+grep -Fq -- '-q omarchy.dock refresh' "$WS_SHELL_LOG"
+
+printf 'o.workspace_mode({ workspace = "3", mode = "scrolling" })\n' >"$TMP/ws-link-target.lua"
+ln -s "$TMP/ws-link-target.lua" "$WS_LAYOUTS/3.lua"
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+WS_SYMLINK_RM="$("$LAUNCH" --set-workspace-layout 3 dwindle)"
+jq -e '.changed == true and .saved == false' <<<"$WS_SYMLINK_RM" >/dev/null
+test ! -e "$WS_LAYOUTS/3.lua"
+test ! -L "$WS_LAYOUTS/3.lua"
+grep -Fq 'o.workspace_mode({ workspace = "3", mode = "scrolling" })' "$TMP/ws-link-target.lua"
+
+printf 'return { default = "floating" }\n' >"$WS_LAYOUTS/default.lua"
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+WS_DEFAULT_NOOP="$("$LAUNCH" --set-workspace-layout 4 floating)"
+jq -e '.workspace == 4 and .mode == "floating" and .changed == false and .saved == false and .defaultMode == "floating"' <<<"$WS_DEFAULT_NOOP" >/dev/null
+test ! -s "$WS_EVAL_LOG"
+WS_DEFAULT_SET="$("$LAUNCH" --set-workspace-layout 4 dwindle)"
+jq -e '.changed == true and .saved == true and .defaultMode == "floating"' <<<"$WS_DEFAULT_SET" >/dev/null
+test -f "$WS_LAYOUTS/4.lua"
+test "$(cat "$WS_LAYOUTS/4.lua")" = 'o.workspace_mode({ workspace = "4", mode = "dwindle" })'
+WS_DEFAULT_BACK="$("$LAUNCH" --set-workspace-layout 4 floating)"
+jq -e '.changed == true and .saved == false and .defaultMode == "floating"' <<<"$WS_DEFAULT_BACK" >/dev/null
+test ! -e "$WS_LAYOUTS/4.lua"
+rm "$WS_LAYOUTS/default.lua"
+
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+set +e
+WS_FAIL_OUT="$(WS_EVAL_FAIL=1 "$LAUNCH" --set-workspace-layout 5 scrolling 2>"$TMP/ws-fail.err")"
+WS_FAIL_EXIT=$?
+set -e
+test "$WS_FAIL_EXIT" -eq 1
+jq -e '.error == "apply_failed" and .workspace == 5 and .mode == "scrolling" and (.detail | length) > 0' <<<"$WS_FAIL_OUT" >/dev/null
+test ! -e "$WS_LAYOUTS/5.lua"
+test ! -s "$WS_SHELL_LOG"
+printf 'o.workspace_mode({ workspace = "5", mode = "floating" })\n' >"$WS_LAYOUTS/5.lua"
+: >"$WS_SHELL_LOG"
+set +e
+WS_FAIL_KEEP="$(WS_EVAL_FAIL=1 "$LAUNCH" --set-workspace-layout 5 scrolling)"
+WS_FAIL_KEEP_EXIT=$?
+set -e
+test "$WS_FAIL_KEEP_EXIT" -eq 1
+jq -e '.error == "apply_failed"' <<<"$WS_FAIL_KEEP" >/dev/null
+test "$(cat "$WS_LAYOUTS/5.lua")" = 'o.workspace_mode({ workspace = "5", mode = "floating" })'
+test ! -s "$WS_SHELL_LOG"
+
+NO_HYPR_DIR="$TMP/ws-nohyp-bin"
+mkdir -p "$NO_HYPR_DIR"
+ln -s "$(command -v python3)" "$NO_HYPR_DIR/python3"
+set +e
+WS_NOHYPR_FACTS="$(PATH="$NO_HYPR_DIR" "$LAUNCH" --workspace-facts)"
+WS_NOHYPR_FACTS_EXIT=$?
+WS_NOHYPR_OUT="$(PATH="$NO_HYPR_DIR" "$LAUNCH" --set-workspace-layout 6 floating)"
+WS_NOHYPR_EXIT=$?
+set -e
+test "$WS_NOHYPR_FACTS_EXIT" -eq 0
+jq -e '.available == false and .clients == []' <<<"$WS_NOHYPR_FACTS" >/dev/null
+test "$WS_NOHYPR_EXIT" -eq 1
+jq -e '.error == "hyprctl_unavailable"' <<<"$WS_NOHYPR_OUT" >/dev/null
+test ! -e "$WS_LAYOUTS/6.lua"
+
+rm -rf "$WS_LAYOUTS"
+OUTSIDE_DIR="$TMP/ws-outside"
+mkdir -p "$OUTSIDE_DIR"
+ln -s "$OUTSIDE_DIR" "$WS_LAYOUTS"
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+set +e
+WS_SYMDIR_OUT="$("$LAUNCH" --set-workspace-layout 7 floating)"
+WS_SYMDIR_EXIT=$?
+set -e
+test "$WS_SYMDIR_EXIT" -eq 1
+jq -e '.error == "state_dir"' <<<"$WS_SYMDIR_OUT" >/dev/null
+test ! -s "$WS_EVAL_LOG"
+test ! -s "$WS_SHELL_LOG"
+test -z "$(ls -A "$OUTSIDE_DIR")"
+rm "$WS_LAYOUTS"
+printf 'not a dir\n' >"$WS_LAYOUTS"
+set +e
+WS_FILEDIR_OUT="$("$LAUNCH" --set-workspace-layout 7 floating)"
+WS_FILEDIR_EXIT=$?
+set -e
+test "$WS_FILEDIR_EXIT" -eq 1
+jq -e '.error == "state_dir"' <<<"$WS_FILEDIR_OUT" >/dev/null
+rm "$WS_LAYOUTS"
+
+: >"$WS_EVAL_LOG"
+: >"$WS_SHELL_LOG"
+for BAD_WS in 0 01 10000 abc -1; do
+  set +e
+  BAD_WS_OUT="$("$LAUNCH" --set-workspace-layout "$BAD_WS" floating)"
+  BAD_WS_EXIT=$?
+  set -e
+  test "$BAD_WS_EXIT" -eq 2
+  jq -e '.error == "invalid_workspace"' <<<"$BAD_WS_OUT" >/dev/null
+done
+for BAD_MODE in master back next Dwindle ""; do
+  set +e
+  BAD_MODE_OUT="$("$LAUNCH" --set-workspace-layout 1 "$BAD_MODE")"
+  BAD_MODE_EXIT=$?
+  set -e
+  test "$BAD_MODE_EXIT" -eq 2
+  jq -e '.error == "invalid_mode"' <<<"$BAD_MODE_OUT" >/dev/null
+done
+test ! -s "$WS_EVAL_LOG"
+test ! -s "$WS_SHELL_LOG"
+test ! -e "$WS_STATE/omarchy-workspace-launcher"
+
+test -f "$ROOT/WorkspacePreview.qml"
+grep -Fq 'Adapted from WorkspacePreview.qml in yesheytenzin/auto-workspace (MIT)' "$ROOT/WorkspacePreview.qml"
+grep -Fq 'Copyright (c) 2026 tenzin' "$ROOT/WorkspacePreview.qml"
+grep -Fq 'Text.PlainText' "$ROOT/WorkspacePreview.qml"
+grep -Fq 'dwindleLeaves' "$ROOT/WorkspacePreview.qml"
+grep -Fq 'masterLeaves' "$ROOT/WorkspacePreview.qml"
+grep -Fq 'mfactValue' "$ROOT/WorkspacePreview.qml"
+grep -Fq 'columnWidthValue' "$ROOT/WorkspacePreview.qml"
+grep -Fq 'floatingRects' "$ROOT/WorkspacePreview.qml"
+grep -Fq 'WorkspacePreview {' "$ROOT/Settings.qml"
+grep -Fq 'property var workspaceFacts' "$ROOT/Settings.qml"
+grep -Fq 'function refreshWorkspaceFacts()' "$ROOT/Settings.qml"
+grep -Fq 'function setWorkspaceLayout(mode)' "$ROOT/Settings.qml"
+grep -Fq '"--workspace-facts"' "$ROOT/Settings.qml"
+grep -Fq '"--set-workspace-layout"' "$ROOT/Settings.qml"
+grep -Fq 'running: root.opened' "$ROOT/Settings.qml"
+grep -Fq 'id: workspaceFactsTimer' "$ROOT/Settings.qml"
+grep -Fq 'selectedWorkspaceWindows' "$ROOT/Settings.qml"
+grep -Fq 'liveWindowIcon' "$ROOT/Settings.qml"
+grep -Fq 'yesheytenzin/auto-workspace' "$ROOT/README.md"
+grep -Fq 'WorkspacePreview.qml' "$ROOT/README.md"
+grep -Fq -- '--workspace-facts' "$ROOT/README.md"
+grep -Fq -- '--set-workspace-layout' "$ROOT/README.md"
+grep -Fq '46 shell/Python test blocks' "$ROOT/README.md"
+grep -Fq 'WorkspacePreview.qml' "$ROOT/CHANGELOG.md"
+grep -Fq 'yesheytenzin/auto-workspace' "$ROOT/CHANGELOG.md"
+grep -Fq 'WorkspacePreview.qml' "$ROOT/.github/workflows/validate.yml"
+grep -Fq 'WorkspacePreview.qml' "$ROOT/packaging/aur/PKGBUILD"
+grep -Fq 'yesheytenzin/auto-workspace' "$ROOT/THIRD_PARTY_NOTICES.md"
+grep -Fq 'Copyright (c) 2026 tenzin' "$ROOT/THIRD_PARTY_NOTICES.md"
+grep -Fq 'MIT License' "$ROOT/THIRD_PARTY_NOTICES.md"
+grep -Fq 'THIRD_PARTY_NOTICES.md' "$ROOT/LICENSE"
+python3 - "$ROOT" <<'PY'
+import json, re, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+locales = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in (root / "i18n").glob("*.json")}
+en = locales["en"]
+for code, data in locales.items():
+    assert set(data) == set(en), f"{code}: key set differs"
+    for key, value in data.items():
+        assert re.findall(r"%\d+", value) == re.findall(r"%\d+", en[key]), f"{code}: placeholders differ for {key}"
+for filename in ("Settings.qml", "WorkspacePreview.qml"):
+    text = (root / filename).read_text(encoding="utf-8")
+    keys = set(re.findall(r'strings\.t\("([^"]+)"\)', text))
+    missing = sorted(k for k in keys if k not in en)
+    assert not missing, f"{filename}: missing i18n keys {missing}"
+    workspace_keys = [k for k in keys if k.startswith("settings.workspace")]
+    assert workspace_keys, f"{filename}: expected workspace i18n keys"
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText"), f"{filename}: Text without PlainText"
+PY
+
 echo "All tests passed."

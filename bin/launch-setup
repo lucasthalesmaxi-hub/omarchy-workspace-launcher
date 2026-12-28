@@ -490,6 +490,513 @@ def get_open_clients() -> list[dict] | None:
         return None
 
 
+WORKSPACE_MODES = ("dwindle", "floating", "scrolling")
+WORKSPACE_ID_RE = re.compile(r"^[1-9][0-9]{0,3}$")
+LAYOUT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+WORKSPACE_OPTION_NAMES = (
+    "general:layout",
+    "scrolling:column_width",
+    "general:gaps_in",
+    "general:gaps_out",
+    "general:border_size",
+    "decoration:rounding",
+    "master:mfact",
+)
+WORKSPACE_PREVIEW_IDS = tuple(range(1, 11))
+
+
+def workspace_layouts_dir() -> Path:
+    base = os.environ.get("XDG_STATE_HOME", "").strip()
+    if base:
+        candidate = Path(base).expanduser()
+        if candidate.is_absolute():
+            return candidate / "omarchy" / "workspace-layouts"
+    return Path.home() / ".local" / "state" / "omarchy" / "workspace-layouts"
+
+
+def clamp_int(value: object, default: int, low: int, high: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return min(high, max(low, number))
+
+
+def clamp_float(value: object, default: float, low: float, high: float) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return min(high, max(low, number))
+
+
+def layout_name(value: object, default: str = "") -> str:
+    if not isinstance(value, str):
+        return default
+    text = value.strip()
+    return text if LAYOUT_NAME_RE.fullmatch(text) else default
+
+
+def clean_client_text(value: object, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    return sanitize_text(value)[:limit]
+
+
+def read_layout_state(path: Path, pattern: re.Pattern[str]) -> str:
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return ""
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return ""
+    match = pattern.search(text)
+    if not match:
+        return ""
+    return layout_name(match.group(1))
+
+
+def saved_workspace_mode(modes_dir: Path, workspace: int) -> str:
+    return read_layout_state(
+        modes_dir / f"{workspace}.lua",
+        re.compile(r'mode\s*=\s*"([a-z]+)"'),
+    )
+
+
+def saved_default_mode(modes_dir: Path) -> str:
+    return read_layout_state(
+        modes_dir / "default.lua",
+        re.compile(r'default\s*=\s*"([a-z]+)"'),
+    )
+
+
+def hyprctl_json(args: list[str], timeout: float = 2.0) -> object | None:
+    if not shutil.which("hyprctl"):
+        return None
+    try:
+        result = subprocess.run(
+            ["hyprctl", *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0 or not result.stdout.strip():
+        return None
+    try:
+        return json.loads(result.stdout)
+    except (ValueError, json.JSONDecodeError):
+        return None
+
+
+def hyprctl_options() -> dict[str, dict]:
+    if not shutil.which("hyprctl"):
+        return {}
+    options: dict[str, dict] = {}
+    batch = " ; ".join(f"getoption {name}" for name in WORKSPACE_OPTION_NAMES)
+    try:
+        result = subprocess.run(
+            ["hyprctl", "-j", "--batch", batch],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    if result is not None and result.returncode == 0 and result.stdout.strip():
+        decoder = json.JSONDecoder()
+        text = result.stdout
+        offset = 0
+        parsed: dict[str, dict] = {}
+        while offset < len(text):
+            while offset < len(text) and text[offset].isspace():
+                offset += 1
+            if offset >= len(text):
+                break
+            try:
+                item, offset = decoder.raw_decode(text, offset)
+            except ValueError:
+                parsed = {}
+                break
+            if isinstance(item, dict) and isinstance(item.get("option"), str):
+                parsed[item["option"]] = item
+        if len(parsed) >= 2:
+            return parsed
+        options.update(parsed)
+    for name in WORKSPACE_OPTION_NAMES:
+        if name in options:
+            continue
+        data = hyprctl_json(["getoption", name, "-j"], timeout=1.5)
+        if isinstance(data, dict):
+            options[name] = data
+    return options
+
+
+def option_layout(options: dict[str, dict], name: str, default: str) -> str:
+    option = options.get(name)
+    if not isinstance(option, dict):
+        return default
+    return layout_name(option.get("str"), default)
+
+
+def option_css_number(option: object, default: int, low: int, high: int) -> int:
+    if not isinstance(option, dict) or not isinstance(option.get("css"), str):
+        return default
+    parts = option["css"].strip().split()
+    if not parts:
+        return default
+    token = parts[0]
+    if not re.fullmatch(r"-?\d+(?:\.\d+)?", token):
+        return default
+    try:
+        number = float(token)
+    except ValueError:
+        return default
+    return clamp_int(round(number), default, low, high)
+
+
+def option_number(option: object, key: str, default: float, low: float, high: float) -> float:
+    if not isinstance(option, dict):
+        return default
+    return clamp_float(option.get(key), default, low, high)
+
+
+def hypr_monitor_facts() -> dict:
+    monitors = hyprctl_json(["monitors", "-j"], timeout=2.0)
+    selected: dict | None = None
+    if isinstance(monitors, list):
+        for item in monitors:
+            if not isinstance(item, dict):
+                continue
+            if item.get("focused") is True:
+                selected = item
+                break
+        if selected is None:
+            for item in monitors:
+                if isinstance(item, dict):
+                    selected = item
+                    break
+    selected = selected or {}
+    raw_reserved = selected.get("reserved")
+    reserved = [0, 0, 0, 0]
+    if isinstance(raw_reserved, list):
+        for index in range(4):
+            if index < len(raw_reserved):
+                reserved[index] = clamp_int(raw_reserved[index], 0, 0, 4096)
+    return {
+        "name": clean_client_text(selected.get("name"), 64),
+        "width": clamp_int(selected.get("width"), 1920, 320, 16384),
+        "height": clamp_int(selected.get("height"), 1080, 200, 16384),
+        "scale": clamp_float(selected.get("scale"), 1.0, 0.25, 4.0),
+        "reserved": reserved,
+        "focused": selected.get("focused") is True,
+    }
+
+
+def hypr_workspace_map() -> dict[int, dict]:
+    workspaces = hyprctl_json(["workspaces", "-j"], timeout=2.0)
+    result: dict[int, dict] = {}
+    if not isinstance(workspaces, list):
+        return result
+    for item in workspaces[:64]:
+        if not isinstance(item, dict):
+            continue
+        workspace_id = item.get("id")
+        if isinstance(workspace_id, bool) or not isinstance(workspace_id, int):
+            continue
+        if not 1 <= workspace_id <= 9999:
+            continue
+        windows = item.get("windows")
+        result[workspace_id] = {
+            "tiledLayout": layout_name(item.get("tiledLayout")),
+            "windows": clamp_int(windows, 0, 0, 9999) if isinstance(windows, int) and not isinstance(windows, bool) else 0,
+            "monitor": clean_client_text(item.get("monitor"), 64),
+        }
+    return result
+
+
+def hypr_client_facts() -> list[dict] | None:
+    clients = get_open_clients()
+    if clients is None:
+        return None
+    out: list[dict] = []
+    for client in clients[:256]:
+        workspace_obj = client.get("workspace")
+        workspace_id = -1
+        workspace_name = ""
+        if isinstance(workspace_obj, dict):
+            raw_id = workspace_obj.get("id")
+            if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                workspace_id = raw_id
+            workspace_name = clean_client_text(workspace_obj.get("name"), 64)
+        elif isinstance(workspace_obj, int) and not isinstance(workspace_obj, bool):
+            workspace_id = workspace_obj
+            workspace_name = str(workspace_obj)
+        address = client.get("address")
+        out.append(
+            {
+                "address": address if isinstance(address, str) and ADDRESS_RE.fullmatch(address) else "",
+                "class": clean_client_text(client.get("class"), 128),
+                "initialClass": clean_client_text(client.get("initialClass"), 128),
+                "title": clean_client_text(client.get("title"), 200),
+                "workspace": clamp_int(workspace_id, -1, -1, 9999),
+                "workspaceName": workspace_name,
+                "floating": client.get("floating") is True,
+                "fullscreen": clamp_int(client.get("fullscreen"), 0, 0, 3),
+                "monitor": clamp_int(client.get("monitor"), -1, -1, 99),
+                "mapped": client.get("mapped") is not False,
+                "hidden": client.get("hidden") is True,
+            }
+        )
+    return out
+
+
+def workspace_mode_for(
+    workspace: int,
+    modes_dir: Path,
+    default_mode: str,
+    workspace_map: dict[int, dict],
+) -> tuple[str, str]:
+    saved = saved_workspace_mode(modes_dir, workspace)
+    if saved:
+        return saved, saved
+    if (modes_dir / "default.lua").is_file():
+        return saved_default_mode(modes_dir) or default_mode, ""
+    info = workspace_map.get(workspace)
+    if info:
+        tiled = info.get("tiledLayout") or ""
+        if tiled:
+            return tiled, ""
+    return "dwindle", ""
+
+
+def collect_workspace_facts() -> dict:
+    modes_dir = workspace_layouts_dir()
+    options = hyprctl_options()
+    monitor = hypr_monitor_facts()
+    workspace_map = hypr_workspace_map()
+    clients = hypr_client_facts()
+    hyprctl_available = shutil.which("hyprctl") is not None
+    hypr_layout = option_layout(options, "general:layout", "dwindle")
+    default_file_mode = saved_default_mode(modes_dir)
+    default_mode = default_file_mode or hypr_layout or "dwindle"
+    active_raw = hyprctl_json(["activeworkspace", "-j"], timeout=2.0)
+    active_workspace = 0
+    if isinstance(active_raw, dict):
+        raw_id = active_raw.get("id")
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool) and 1 <= raw_id <= 9999:
+            active_workspace = raw_id
+
+    gaps_in_option = options.get("general:gaps_in")
+    gaps_out_option = options.get("general:gaps_out")
+    border_option = options.get("general:border_size")
+    rounding_option = options.get("decoration:rounding")
+    mfact_option = options.get("master:mfact")
+    column_option = options.get("scrolling:column_width")
+
+    ids = list(WORKSPACE_PREVIEW_IDS)
+    for workspace_id in sorted(workspace_map):
+        if workspace_id <= 999 and workspace_id not in ids:
+            ids.append(workspace_id)
+    if active_workspace > 0 and active_workspace <= 999 and active_workspace not in ids:
+        ids.append(active_workspace)
+
+    client_counts: dict[int, int] = {}
+    for client in clients or []:
+        ws = client.get("workspace", -1)
+        if isinstance(ws, int) and ws >= 1:
+            client_counts[ws] = client_counts.get(ws, 0) + 1
+
+    workspaces: dict[str, dict] = {}
+    for workspace_id in ids:
+        info = workspace_map.get(workspace_id, {})
+        mode, saved = workspace_mode_for(workspace_id, modes_dir, default_mode, workspace_map)
+        workspaces[str(workspace_id)] = {
+            "mode": mode,
+            "saved": saved,
+            "layout": info.get("tiledLayout", ""),
+            "windows": info.get("windows", client_counts.get(workspace_id, 0)),
+            "exists": workspace_id in workspace_map,
+            "monitor": info.get("monitor", ""),
+        }
+
+    return {
+        "available": hyprctl_available and (
+            bool(options)
+            or bool(workspace_map)
+            or clients is not None
+            or monitor.get("name", "") != ""
+        ),
+        "layout": hypr_layout,
+        "defaultMode": default_mode,
+        "gapsIn": option_css_number(gaps_in_option, 5, 0, 200),
+        "gapsOut": option_css_number(gaps_out_option, 10, 0, 200),
+        "borderSize": clamp_int(border_option.get("int") if isinstance(border_option, dict) else None, 2, 0, 64),
+        "rounding": clamp_int(rounding_option.get("int") if isinstance(rounding_option, dict) else None, 0, 0, 64),
+        "mfact": option_number(mfact_option, "float", 0.55, 0.1, 0.9),
+        "columnWidth": option_number(column_option, "float", 0.49, 0.1, 1.0),
+        "monitor": monitor,
+        "activeWorkspace": active_workspace,
+        "workspaces": workspaces,
+        "clients": clients or [],
+    }
+
+
+def refresh_shell_layout_views() -> None:
+    if not shutil.which("omarchy-shell"):
+        return
+    for target in (("omarchy.workspaces", "refresh"), ("omarchy.dock", "refresh")):
+        try:
+            subprocess.run(
+                ["omarchy-shell", "-q", *target],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def run_workspace_facts() -> int:
+    print(json.dumps(collect_workspace_facts(), ensure_ascii=False))
+    return 0
+
+
+def run_set_workspace_layout(workspace_raw: str, mode_raw: str) -> int:
+    workspace_text = str(workspace_raw or "").strip()
+    if not WORKSPACE_ID_RE.fullmatch(workspace_text):
+        print(json.dumps({"error": "invalid_workspace"}))
+        return 2
+    workspace = int(workspace_text)
+    mode = str(mode_raw or "").strip()
+    if mode not in WORKSPACE_MODES:
+        print(json.dumps({"error": "invalid_mode"}))
+        return 2
+    modes_dir = workspace_layouts_dir()
+    try:
+        if modes_dir.is_symlink() or (modes_dir.exists() and not modes_dir.is_dir()):
+            raise OSError("unsafe workspace layouts directory")
+    except OSError:
+        print(json.dumps({"error": "state_dir"}))
+        return 1
+    if not shutil.which("hyprctl"):
+        print(json.dumps({"error": "hyprctl_unavailable"}))
+        return 1
+
+    options = hyprctl_options()
+    default_file_mode = saved_default_mode(modes_dir)
+    default_mode = default_file_mode or option_layout(options, "general:layout", "dwindle") or "dwindle"
+    workspace_map = hypr_workspace_map()
+    current_mode, _ = workspace_mode_for(workspace, modes_dir, default_mode, workspace_map)
+    if mode == current_mode:
+        print(
+            json.dumps(
+                {
+                    "workspace": workspace,
+                    "mode": mode,
+                    "changed": False,
+                    "saved": bool(saved_workspace_mode(modes_dir, workspace)),
+                    "defaultMode": default_mode,
+                }
+            )
+        )
+        return 0
+
+    apply = f'o.workspace_mode({{ workspace = "{workspace}", mode = "{mode}" }})'
+    try:
+        result = subprocess.run(
+            ["hyprctl", "eval", apply],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(json.dumps({"error": "apply_failed", "workspace": workspace, "mode": mode, "detail": sanitize_text(str(exc))[:160]}))
+        return 1
+    if result.returncode != 0:
+        detail = sanitize_text((result.stderr or result.stdout or "").strip())[:160]
+        print(json.dumps({"error": "apply_failed", "workspace": workspace, "mode": mode, "detail": detail}))
+        return 1
+
+    target = modes_dir / f"{workspace}.lua"
+    try:
+        if mode == default_mode:
+            try:
+                target.unlink()
+            except FileNotFoundError:
+                pass
+            saved = False
+        else:
+            if modes_dir.is_symlink() or (modes_dir.exists() and not modes_dir.is_dir()):
+                raise OSError("unsafe workspace layouts directory")
+            modes_dir.mkdir(parents=True, exist_ok=True)
+            if modes_dir.is_symlink() or not modes_dir.is_dir():
+                raise OSError("unsafe workspace layouts directory")
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{workspace}.", suffix=".tmp", dir=str(modes_dir))
+            tmp_path = Path(tmp_name)
+            try:
+                os.fchmod(fd, 0o644)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    fd = -1
+                    handle.write(apply + "\n")
+                os.replace(tmp_path, target)
+                tmp_path = None
+            finally:
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                if tmp_path is not None:
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+            saved = True
+    except OSError as exc:
+        print(
+            json.dumps(
+                {
+                    "error": "save_failed",
+                    "workspace": workspace,
+                    "mode": mode,
+                    "detail": sanitize_text(str(exc))[:160],
+                }
+            )
+        )
+        return 1
+
+    refresh_shell_layout_views()
+    print(
+        json.dumps(
+            {
+                "workspace": workspace,
+                "mode": mode,
+                "changed": True,
+                "saved": saved,
+                "defaultMode": default_mode,
+            }
+        )
+    )
+    return 0
+
+
 def app_icon(app: dict) -> str:
     explicit = clean_text(app.get("icon"), 256)
     if explicit:
@@ -1282,6 +1789,14 @@ def main() -> int:
     parser.add_argument("--scene", action="append", default=None, metavar="NAME", help="Launch apps from named scene(s) (repeatable or comma-separated); combine with --profile to compose groups")
     parser.add_argument("--dry-run", action="store_true", help="Print actions as JSON without launching, notifying or saving state")
     parser.add_argument("--status", action="store_true", help="Print per-app status as JSON without launching, notifying or saving state")
+    parser.add_argument("--workspace-facts", action="store_true", help="Print Hyprland layout, monitor, workspace and client facts as JSON")
+    parser.add_argument(
+        "--set-workspace-layout",
+        nargs=2,
+        metavar=("WORKSPACE", "MODE"),
+        default=None,
+        help="Set a workspace layout (dwindle, floating or scrolling) and save it like Super+L",
+    )
     parser.add_argument("--app", default=None, help="Restrict launch (or --dry-run/--status) to the app with this exact name")
     parser.add_argument("--focus", action="store_true", help="With --app: focus its window and configured workspace after launch")
     parser.add_argument("--force-battery", action="store_true", help="Allow launch on battery; a blocked AC-required launch otherwise exits with status 2")
@@ -1320,6 +1835,11 @@ def main() -> int:
             args.worker_timeout,
             args.worker_existing,
         )
+
+    if args.workspace_facts:
+        return run_workspace_facts()
+    if args.set_workspace_layout is not None:
+        return run_set_workspace_layout(args.set_workspace_layout[0], args.set_workspace_layout[1])
 
     if args.fix and not args.doctor:
         parser.error("--fix requires --doctor")
